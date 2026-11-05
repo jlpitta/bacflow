@@ -26,8 +26,22 @@ process SAMPLE_SUMMARY {
     path "${sample}.summary.json", emit: json
 
     script:
-    def busco_args = busco_pre ? "--busco-pre ${busco_pre} --busco-post ${busco_post}" : ""
-    def amrfinder_pre_args = amrfinder_pre ? "--amrfinder-pre ${amrfinder_pre}" : ""
+    // Every one of these can legitimately be missing for a sample: BUSCO is
+    // off globally with --reference, and CheckM2/GTDB-Tk/Bakta/MATCH_ORGANISM/
+    // AMRFinderPlus/abricate all carry errorStrategy 'ignore' (any one of them
+    // can fail on a given sample without aborting the run -- see bacflow.nf's
+    // remainder:true joins feeding this process, and the Notion bacflow doc's
+    // "SAMPLE_SUMMARY quebra quando falta CheckM2" entry for the incident that
+    // taught us this). Each flag is conditional so a missing upstream value
+    // just omits that argument instead of passing a bogus path/[] to Python.
+    def busco_args         = busco_pre      ? "--busco-pre ${busco_pre} --busco-post ${busco_post}" : ""
+    def checkm2_args       = checkm2_pre    ? "--checkm2-pre ${checkm2_pre} --checkm2-post ${checkm2_post}" : ""
+    def gtdbtk_args         = gtdbtk        ? "--gtdbtk ${gtdbtk}" : ""
+    def bakta_args          = bakta         ? "--bakta ${bakta}" : ""
+    def organism_args       = organism      ? "--organism \"${organism}\"" : ""
+    def amrfinder_pre_args  = amrfinder_pre ? "--amrfinder-pre ${amrfinder_pre}" : ""
+    def amrfinder_post_args = amrfinder_post ? "--amrfinder-post ${amrfinder_post}" : ""
+    def vfdb_args           = vfdb          ? "--vfdb ${vfdb}" : ""
     """
     summarize_sample.py \
         --sample ${sample} \
@@ -35,15 +49,14 @@ process SAMPLE_SUMMARY {
         --assembler ${assembler} \
         --quast-pre ${quast_pre} \
         --quast-post ${quast_post} \
-        --checkm2-pre ${checkm2_pre} \
-        --checkm2-post ${checkm2_post} \
-        --gtdbtk ${gtdbtk} \
-        --bakta ${bakta} \
-        --organism "${organism}" \
-        --amrfinder-post ${amrfinder_post} \
-        --vfdb ${vfdb} \
         ${busco_args} \
+        ${checkm2_args} \
+        ${gtdbtk_args} \
+        ${bakta_args} \
+        ${organism_args} \
         ${amrfinder_pre_args} \
+        ${amrfinder_post_args} \
+        ${vfdb_args} \
         --out ${sample}.summary.json
     """
 

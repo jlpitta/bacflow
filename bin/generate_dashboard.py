@@ -18,6 +18,12 @@ NOISE_FLOOR = {
     "checkm2_contamination": 0.5,
 }
 CONTAMINATION_ALERT = 5.0
+# Below this, a bacterial assembly is almost certainly a low-coverage
+# fragment, not a real genome (e.g. Projeto Ivano's 114875_S116_L001: ~0.9x
+# coverage, assembled to a single 3,059 bp contig instead of ~5 Mb) -- flat
+# absolute floor rather than a fraction of expected genome_size, since that
+# isn't threaded through to the dashboard today (CLI/samplesheet param only).
+SMALL_ASSEMBLY_FLOOR = 1_000_000
 
 INPUT_TYPE_LABEL = {
     "hybrid": "Long + Short",
@@ -50,6 +56,17 @@ def overall_verdict(signals):
 
 def compute_sample(d):
     """Attach delta + verdict info to a loaded sample dict, in place."""
+    # Independent of has_polish_comparison on purpose -- the case that exposed
+    # this (114875_S116_L001, Projeto Ivano) was a Unicycler/no-comparison
+    # sample, but a Flye/hybrid sample could just as easily assemble small.
+    pre_len = d["quast"]["pre"].get("total_length")
+    post_len = d["quast"]["post"].get("total_length")
+    lengths = [v for v in (pre_len, post_len) if v is not None]
+    d["size_alert"] = bool(lengths and min(lengths) < SMALL_ASSEMBLY_FLOOR)
+    # checkm2 is omitted (not just empty) by summarize_sample.py when the
+    # process was errorStrategy-'ignore'd for this sample -- see checkm2.nf.
+    d["checkm2_missing"] = d.get("checkm2") is None
+
     if not d["has_polish_comparison"]:
         d["verdict"] = "na"
         d["signals"] = {}
@@ -73,19 +90,21 @@ def compute_sample(d):
             signals["busco_complete_pct"] = {"pre": pre_v, "post": post_v, "delta": delta,
                                               "verdict": classify(delta, NOISE_FLOOR["busco_complete_pct"])}
 
-    cpre, cpost = d["checkm2"]["pre"], d["checkm2"]["post"]
-    if cpre.get("completeness") is not None and cpost.get("completeness") is not None:
-        delta = cpost["completeness"] - cpre["completeness"]  # higher better
-        signals["checkm2_completeness"] = {"pre": cpre["completeness"], "post": cpost["completeness"],
-                                            "delta": delta, "verdict": classify(delta, NOISE_FLOOR["checkm2_completeness"])}
-    if cpre.get("contamination") is not None and cpost.get("contamination") is not None:
-        delta = cpre["contamination"] - cpost["contamination"]  # lower better
-        signals["checkm2_contamination"] = {"pre": cpre["contamination"], "post": cpost["contamination"],
-                                             "delta": delta, "verdict": classify(delta, NOISE_FLOOR["checkm2_contamination"])}
+    cpost = None
+    if d.get("checkm2"):
+        cpre, cpost = d["checkm2"]["pre"], d["checkm2"]["post"]
+        if cpre.get("completeness") is not None and cpost.get("completeness") is not None:
+            delta = cpost["completeness"] - cpre["completeness"]  # higher better
+            signals["checkm2_completeness"] = {"pre": cpre["completeness"], "post": cpost["completeness"],
+                                                "delta": delta, "verdict": classify(delta, NOISE_FLOOR["checkm2_completeness"])}
+        if cpre.get("contamination") is not None and cpost.get("contamination") is not None:
+            delta = cpre["contamination"] - cpost["contamination"]  # lower better
+            signals["checkm2_contamination"] = {"pre": cpre["contamination"], "post": cpost["contamination"],
+                                                 "delta": delta, "verdict": classify(delta, NOISE_FLOOR["checkm2_contamination"])}
 
     d["signals"] = signals
     d["verdict"] = overall_verdict([s["verdict"] for s in signals.values()])
-    d["contamination_alert"] = bool(cpost.get("contamination") is not None and cpost["contamination"] > CONTAMINATION_ALERT)
+    d["contamination_alert"] = bool(cpost and cpost.get("contamination") is not None and cpost["contamination"] > CONTAMINATION_ALERT)
     return d
 
 
@@ -852,6 +871,29 @@ def surveillance_html(s):
     return f'<div class="surveillance">{rows}</div>'
 
 
+def build_alert_notes(s):
+    """Visible warnings for conditions the dashboard used to miss entirely:
+    an assembly far too small to be a real bacterial genome, or CheckM2 being
+    unavailable for this sample (errorStrategy 'ignore') -- both previously
+    showed up as silently blank/missing fields instead of a flag (see the
+    bacflow Notion doc, 114875_S116_L001 / Projeto Ivano)."""
+    notes = []
+    if s.get("size_alert"):
+        pre_len = s["quast"]["pre"].get("total_length")
+        post_len = s["quast"]["post"].get("total_length")
+        smallest = min(v for v in (pre_len, post_len) if v is not None)
+        notes.append(f'<div class="card-note">⚠ Assembly much smaller than expected for a bacterial genome '
+                     f'({smallest:,.0f} bp) — likely a low-coverage sample; review before accepting.</div>')
+    if s.get("checkm2_missing"):
+        notes.append('<div class="card-note">⚠ CheckM2 unavailable for this sample (process failed/was skipped) '
+                     '— completeness and contamination unknown.</div>')
+    if s.get("contamination_alert"):
+        post_contam = s["checkm2"]["post"]["contamination"]
+        notes.append(f'<div class="card-note">⚠ High contamination post-polish ({post_contam:.1f}%) '
+                      f'— consider investigating the sample (mixed culture, cross-contamination) before accepting the assembly.</div>')
+    return "".join(notes)
+
+
 def sample_card_body(s):
     """Returns (metrics_html, note_html) — the two variable blocks inside a card."""
     if not s["has_polish_comparison"]:
@@ -859,7 +901,7 @@ def sample_card_body(s):
             "Assembly", s["assembler"].capitalize(),
             "Unicycler already incorporates the short reads — no pre-polish state to compare against",
         )]
-        c = s["checkm2"]["post"]
+        c = (s.get("checkm2") or {}).get("post") or {}
         if c.get("completeness") is not None:
             rows.append(info_metric_row_html("CheckM2 Completeness", f'{c["completeness"]:.1f}%'))
         if c.get("contamination") is not None:
@@ -868,7 +910,7 @@ def sample_card_body(s):
             b = s["busco"]["post"]
             if b.get("complete_pct") is not None:
                 rows.append(info_metric_row_html("BUSCO Complete", f'{b["complete_pct"]:.1f}%'))
-        return f'<div class="metrics">{"".join(rows)}</div>', ""
+        return f'<div class="metrics">{"".join(rows)}</div>', build_alert_notes(s)
 
     order = ["mismatches_per_100kbp", "indels_per_100kbp", "busco_complete_pct",
              "checkm2_completeness", "checkm2_contamination"]
@@ -881,13 +923,7 @@ def sample_card_body(s):
                     f'<span><b>{qpre:,.0f} bp → {qpost:,.0f} bp</b> · no change expected</span></div>')
     metrics_html = f'<div class="metrics">{"".join(rows)}</div>{n50_html}'
 
-    note_html = ""
-    if s.get("contamination_alert"):
-        post_contam = s["checkm2"]["post"]["contamination"]
-        note_html = (f'<div class="card-note">⚠ High contamination post-polish ({post_contam:.1f}%) '
-                      f'— consider investigating the sample (mixed culture, cross-contamination) before accepting the assembly.</div>')
-
-    return metrics_html, note_html
+    return metrics_html, build_alert_notes(s)
 
 
 def sample_card_html(s):

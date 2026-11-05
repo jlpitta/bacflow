@@ -281,9 +281,19 @@ workflow {
     FASTQC_TRIMMED(ch_sr_clean)
 
     // ── reference channel for QUAST ──────────────────────────────────────────
+    // .first() turns this into a value channel: QUAST_PREPOLISH/QUAST_POSTPOLISH/
+    // QUAST are called once per sample, and without .first() a plain
+    // Channel.fromPath (a queue channel with exactly one item) only pairs with
+    // the FIRST sample's assembly to arrive -- every other sample's QUAST call
+    // silently never fires (channel exhausted), which is the root cause of Bug
+    // S1 (samplesheet mista + --reference): the starved sample vanishes from
+    // ch_quast_pre_denovo/ch_quast_post_denovo and corrupts the downstream
+    // join's tuple shape. Same risk existed in reference mode (ch_reference is
+    // shared across both branches) even though it was not the scenario that
+    // first exposed the bug.
     def ch_reference
     if (params.reference) {
-        ch_reference = Channel.fromPath(params.reference)
+        ch_reference = Channel.fromPath(params.reference).first()
     } else {
         ch_reference = Channel.value([])
     }
@@ -457,7 +467,18 @@ workflow {
         // needed here, only the nucleotide-only baseline above needs one).
         MATCH_ORGANISM(ch_gtdbtk_out)
         def ch_organism = MATCH_ORGANISM.out.organism.map { s, f -> tuple(s, f.text.trim()) }
-        AMRFINDER_POSTPOLISH(ch_bakta_out.join(ch_organism))
+        // remainder:true -- GTDB-Tk/MATCH_ORGANISM carry errorStrategy 'ignore'
+        // (see above), so a sample can have Bakta annotation with no organism
+        // match purely because GTDB-Tk failed on it, not because AMRFinderPlus's
+        // db genuinely has no match. Still run AMRFinderPlus against the
+        // generic database for it (org_arg in amrfinder.nf already handles ''
+        // the same way as "no match found") instead of silently dropping AMR
+        // for that sample entirely. Only bakta is required here -- without an
+        // assembly annotation there is nothing for AMRFinderPlus to run on.
+        def ch_bakta_organism = ch_bakta_out.join(ch_organism, remainder: true)
+            .filter { s, bakta, organism -> bakta != null }
+            .map { s, bakta, organism -> tuple(s, bakta, organism ?: '') }
+        AMRFINDER_POSTPOLISH(ch_bakta_organism)
         ch_amrfinder_post_out = ch_amrfinder_post_out.mix(AMRFINDER_POSTPOLISH.out.report)
 
         // ── dashboard summary (per sample) ───────────────────────────────────
@@ -491,26 +512,35 @@ workflow {
             ch_busco_post_denovo = BUSCO_POSTPOLISH.out.report.mix(BUSCO.out.report)
         }
 
-        // AMRFINDER_PREPOLISH only exists for Flye-path samples (see the "AMR"
-        // section above) — same remainder:true + ?: [] degradation as BUSCO,
-        // so summarize_sample.py omits --amrfinder-pre for Unicycler samples
-        // instead of failing on a missing file.
+        // Only ch_summary_meta/quast are treated as always-present here: quast
+        // is the one thing SAMPLE_SUMMARY cannot degrade without (it's the
+        // foundation every verdict is built from), and ch_summary_meta comes
+        // straight from branched.*_path, not from a process, so it can't be
+        // "ignored". Every process-derived channel below -- CheckM2, BUSCO,
+        // GTDB-Tk, Bakta, organism match, AMRFinderPlus (pre and post),
+        // abricate/VFDB -- carries errorStrategy 'ignore', so any one of them
+        // can legitimately be missing for a given sample; remainder:true +
+        // ?: [] on all of them stops a single such failure from silently
+        // corrupting this join's tuple shape and crashing the whole session
+        // (MissingMethodException on this closure -- the "Bug S1" class of
+        // failure from the bacflow Notion doc, first seen on CheckM2 via
+        // Projeto Ivano and generalized here to every optional field).
         def ch_summary_input_denovo = ch_summary_meta
             .join(ch_quast_pre_denovo)
             .join(ch_quast_post_denovo)
-            .join(ch_checkm2_pre_denovo)
-            .join(ch_checkm2_post_denovo)
+            .join(ch_checkm2_pre_denovo,  remainder: true)
+            .join(ch_checkm2_post_denovo, remainder: true)
             .join(ch_busco_pre_denovo,  remainder: true)
             .join(ch_busco_post_denovo, remainder: true)
-            .join(ch_gtdbtk_out)
-            .join(ch_bakta_out)
-            .join(ch_organism)
-            .join(ch_amrfinder_pre_out, remainder: true)
-            .join(ch_amrfinder_post_out)
-            .join(ch_abricate_out)
+            .join(ch_gtdbtk_out,         remainder: true)
+            .join(ch_bakta_out,          remainder: true)
+            .join(ch_organism,           remainder: true)
+            .join(ch_amrfinder_pre_out,  remainder: true)
+            .join(ch_amrfinder_post_out, remainder: true)
+            .join(ch_abricate_out,       remainder: true)
             .map { s, input_type, assembler, qpre, qpost, cpre, cpost, bpre, bpost, gtdbtk, bakta, organism, amrpre, amrpost, vfdb ->
-                tuple(s, input_type, assembler, qpre, qpost, bpre ?: [], bpost ?: [], cpre, cpost,
-                      gtdbtk, bakta, organism, amrpre ?: [], amrpost, vfdb)
+                tuple(s, input_type, assembler, qpre, qpost, bpre ?: [], bpost ?: [], cpre ?: [], cpost ?: [],
+                      gtdbtk ?: [], bakta ?: [], organism ?: '', amrpre ?: [], amrpost ?: [], vfdb ?: [])
             }
 
         SAMPLE_SUMMARY(ch_summary_input_denovo)
@@ -605,7 +635,14 @@ workflow {
 
         MATCH_ORGANISM(ch_gtdbtk_out)
         def ch_organism_ref = MATCH_ORGANISM.out.organism.map { s, f -> tuple(s, f.text.trim()) }
-        AMRFINDER_POSTPOLISH(ch_bakta_out.join(ch_organism_ref))
+        // remainder:true -- same reasoning as the denovo branch above: GTDB-Tk
+        // can fail (errorStrategy 'ignore') without Bakta failing, and
+        // AMRFinderPlus should still run against the generic database rather
+        // than being silently skipped for that sample.
+        def ch_bakta_organism_ref = ch_bakta_out.join(ch_organism_ref, remainder: true)
+            .filter { s, bakta, organism -> bakta != null }
+            .map { s, bakta, organism -> tuple(s, bakta, organism ?: '') }
+        AMRFINDER_POSTPOLISH(ch_bakta_organism_ref)
         ch_amrfinder_post_out = ch_amrfinder_post_out.mix(AMRFINDER_POSTPOLISH.out.report)
 
         // ── dashboard summary (per sample) ───────────────────────────────────
@@ -615,20 +652,27 @@ workflow {
         def ch_summary_meta_ref = ch_input.map { s, lr, r1, r2, gs ->
             tuple(s, r1 != null ? 'hybrid' : 'long_only', 'reference')
         }
+        // Same remainder:true + ?: [] treatment as the denovo branch above --
+        // only ch_summary_meta_ref/quast stay required; every other join here
+        // feeds from a process with errorStrategy 'ignore' and can legitimately
+        // be missing for a sample (this is also where the CheckM2/SAMPLE_SUMMARY
+        // incident from Projeto Ivano happened, job 46123 -- see bacflow Notion
+        // doc -- reference mode had the plain checkm2 joins denovo already got
+        // fixed first, generalized here to every optional field + mode).
         def ch_summary_input_ref = ch_summary_meta_ref
             .join(QUAST_PREPOLISH.out.report)
             .join(QUAST_POSTPOLISH.out.report)
-            .join(CHECKM2_PREPOLISH.out.report)
-            .join(CHECKM2_POSTPOLISH.out.report)
-            .join(ch_gtdbtk_out)
-            .join(ch_bakta_out)
-            .join(ch_organism_ref)
-            .join(ch_amrfinder_pre_out)
-            .join(ch_amrfinder_post_out)
-            .join(ch_abricate_out)
+            .join(CHECKM2_PREPOLISH.out.report,  remainder: true)
+            .join(CHECKM2_POSTPOLISH.out.report, remainder: true)
+            .join(ch_gtdbtk_out,         remainder: true)
+            .join(ch_bakta_out,          remainder: true)
+            .join(ch_organism_ref,       remainder: true)
+            .join(ch_amrfinder_pre_out,  remainder: true)
+            .join(ch_amrfinder_post_out, remainder: true)
+            .join(ch_abricate_out,       remainder: true)
             .map { s, input_type, assembler, qpre, qpost, cpre, cpost, gtdbtk, bakta, organism, amrpre, amrpost, vfdb ->
-                tuple(s, input_type, assembler, qpre, qpost, [], [], cpre, cpost,
-                      gtdbtk, bakta, organism, amrpre, amrpost, vfdb)
+                tuple(s, input_type, assembler, qpre, qpost, [], [], cpre ?: [], cpost ?: [],
+                      gtdbtk ?: [], bakta ?: [], organism ?: '', amrpre ?: [], amrpost ?: [], vfdb ?: [])
             }
 
         SAMPLE_SUMMARY(ch_summary_input_ref)

@@ -163,14 +163,20 @@ def main():
     ap.add_argument("--quast-post", required=True)
     ap.add_argument("--busco-pre")
     ap.add_argument("--busco-post")
-    ap.add_argument("--checkm2-pre", required=True)
-    ap.add_argument("--checkm2-post", required=True)
-    ap.add_argument("--gtdbtk", required=True, help="GTDB-Tk output directory")
-    ap.add_argument("--bakta", required=True, help="Bakta output directory")
+    # checkm2/gtdbtk/bakta/amrfinder-post/vfdb are all optional, not required:
+    # CheckM2/GTDB-Tk/Bakta/MATCH_ORGANISM/AMRFinderPlus/abricate all carry
+    # errorStrategy 'ignore' in bacflow.nf, so any one of them can legitimately
+    # be missing for a given sample without the run itself failing (see the
+    # bacflow Notion doc, "SAMPLE_SUMMARY quebra quando falta CheckM2" --
+    # dashboard.nf already omits the matching flag instead of passing a path).
+    ap.add_argument("--checkm2-pre")
+    ap.add_argument("--checkm2-post")
+    ap.add_argument("--gtdbtk", help="GTDB-Tk output directory")
+    ap.add_argument("--bakta", help="Bakta output directory")
     ap.add_argument("--organism", default="", help="Matched AMRFinderPlus --organism value, or empty if no match")
     ap.add_argument("--amrfinder-pre", help="Nucleotide-only AMRFinderPlus TSV (Flye path only)")
-    ap.add_argument("--amrfinder-post", required=True, help="Full-mode AMRFinderPlus TSV")
-    ap.add_argument("--vfdb", required=True, help="abricate --db vfdb TSV")
+    ap.add_argument("--amrfinder-post", help="Full-mode AMRFinderPlus TSV")
+    ap.add_argument("--vfdb", help="abricate --db vfdb TSV")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
@@ -186,20 +192,24 @@ def main():
             "pre": parse_quast(args.quast_pre),
             "post": parse_quast(args.quast_post),
         },
-        "checkm2": {
-            "pre": parse_checkm2(args.checkm2_pre),
-            "post": parse_checkm2(args.checkm2_post),
-        },
-        "taxonomy": parse_gtdbtk(args.gtdbtk),
-        "annotation": parse_bakta(args.bakta),
+        "taxonomy": parse_gtdbtk(args.gtdbtk) if args.gtdbtk else None,
+        "annotation": parse_bakta(args.bakta) if args.bakta else None,
     }
     if args.busco_pre:
         data["busco"] = {
             "pre": parse_busco(args.busco_pre),
             "post": parse_busco(args.busco_post),
         }
+    # Omitted (not just empty) by dashboard.nf when CheckM2 was
+    # errorStrategy-'ignore'd for this sample (tmpdir-cleanup race condition,
+    # see modules/local/checkm2.nf) — same optional-input pattern as busco above.
+    if args.checkm2_pre:
+        data["checkm2"] = {
+            "pre": parse_checkm2(args.checkm2_pre),
+            "post": parse_checkm2(args.checkm2_post),
+        }
 
-    organism_used = args.organism.strip() or None
+    organism_used = (args.organism or "").strip() or None
 
     amr_pre_genes = parse_amr_genes(args.amrfinder_pre)
     amr_post_genes = parse_amr_genes(args.amrfinder_post)
