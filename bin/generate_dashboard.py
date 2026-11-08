@@ -973,7 +973,7 @@ def table_rows_html(samples):
             # once (single call) and summarize_sample.py already feeds real
             # values under "post" for it — show those instead of a blanket
             # "no comparison" row with no numbers at all.
-            c = s["checkm2"]["post"]
+            c = (s.get("checkm2") or {}).get("post", {})
             added_any = False
             if c.get("completeness") is not None:
                 rows.append(_no_comparison_row(sample_esc, input_text, mode,
