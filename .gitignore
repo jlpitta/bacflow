@@ -14,3 +14,4 @@ work/
 *.mmi
 test_matrix_run_*.log
 test_fix_*.log
+install_envs.log

@@ -67,10 +67,26 @@ elif [ -f "${CHECKM2_DB}" ]; then
     echo "    banco já presente em ${CHECKM2_DB}, marcando sem baixar de novo."
     touch "${DB_STATUS_DIR}/checkm2.done"
 else
-    conda activate bacflow-checkm2
+    # Ativa pelo prefixo (não pelo nome) -- install_envs.sh cria os envs
+    # self-contained em ${SCRIPT_DIR}/envs/bacflow-X, não registrados por
+    # nome no conda global, então 'conda activate bacflow-X' não os acha.
+    conda activate "${SCRIPT_DIR}/envs/bacflow-checkm2"
     if retry_cmd checkm2 database --download --path "${HOME}/checkm2_db"; then
-        touch "${DB_STATUS_DIR}/checkm2.done"
-        echo "    concluído."
+        # checkm2 não tem comando de validação de hash do banco -- 'testrun'
+        # é o próprio smoke test oficial do projeto: roda os modelos contra
+        # 3 genomas de teste embutidos, usando o banco recém-baixado de
+        # verdade. Pega corrupção/download incompleto antes de um run longo
+        # falhar no meio por causa disso (achado real do Túlio no GTDB-Tk).
+        CHECKM2_TESTRUN_THREADS=4
+        [ "$(nproc)" -lt "${CHECKM2_TESTRUN_THREADS}" ] && CHECKM2_TESTRUN_THREADS="$(nproc)"
+        echo "    download OK, validando com 'checkm2 testrun --threads ${CHECKM2_TESTRUN_THREADS}'..."
+        if checkm2 testrun --threads "${CHECKM2_TESTRUN_THREADS}"; then
+            touch "${DB_STATUS_DIR}/checkm2.done"
+            echo "    concluído e validado."
+        else
+            echo "    ERRO: 'checkm2 testrun' falhou contra o banco recém-baixado -- suspeito de"
+            echo "    corrompido/incompleto. checkm2.done NÃO marcado."
+        fi
     fi
     conda deactivate
 fi
@@ -82,10 +98,27 @@ elif [ -d "${BAKTA_DB}" ] && [ -n "$(ls -A "${BAKTA_DB}" 2>/dev/null)" ]; then
     echo "    banco já presente em ${BAKTA_DB}, marcando sem baixar de novo."
     touch "${DB_STATUS_DIR}/bakta.done"
 else
-    conda activate bacflow-bakta
+    conda activate "${SCRIPT_DIR}/envs/bacflow-bakta"
     if retry_cmd bakta_db download --output "${HOME}/bakta_db" --type full; then
-        touch "${DB_STATUS_DIR}/bakta.done"
-        echo "    concluído."
+        # bakta_db não expõe um subcomando de verificação própria (ao
+        # contrário do gtdbtk check_install) nem um hash fácil de conferir
+        # aqui (o MD5 publicado no Zenodo é por release e ficaria defasado
+        # rápido se hardcoded). Heurística: version.json tem que existir e o
+        # diretório tem que ter um tamanho plausível pro tipo 'full' (~70GB
+        # oficial) -- não é checagem de hash real, mas pega download
+        # truncado/parcial, que é o sintoma mais comum de falha de rede.
+        BAKTA_VERSION_JSON="${BAKTA_DB}/version.json"
+        BAKTA_MIN_SIZE_KB=5000000  # ~5GB -- bem abaixo dos ~70GB esperados, só pra pegar truncamento
+        BAKTA_SIZE_KB="$(du -sk "${BAKTA_DB}" 2>/dev/null | cut -f1)"
+        if [ ! -f "${BAKTA_VERSION_JSON}" ]; then
+            echo "    ERRO: version.json não encontrado em ${BAKTA_DB} após o download. bakta.done NÃO marcado."
+        elif [ -z "${BAKTA_SIZE_KB}" ] || [ "${BAKTA_SIZE_KB}" -lt "${BAKTA_MIN_SIZE_KB}" ]; then
+            echo "    ERRO: ${BAKTA_DB} tem só ${BAKTA_SIZE_KB:-0}KB (esperado >= ${BAKTA_MIN_SIZE_KB}KB pro tipo 'full')"
+            echo "    -- download parece truncado. bakta.done NÃO marcado."
+        else
+            touch "${DB_STATUS_DIR}/bakta.done"
+            echo "    concluído (version.json presente, tamanho plausível: ${BAKTA_SIZE_KB}KB)."
+        fi
     fi
     conda deactivate
 fi
@@ -103,7 +136,7 @@ else
     # bacflow-tools traz pigz + aria2c via conda (pinados no envs/tools.yaml) —
     # evita depender de pacotes de sistema (apt/sudo), que nem sempre estão
     # disponíveis (achado testando em servidor sem sudo).
-    conda activate bacflow-tools
+    conda activate "${SCRIPT_DIR}/envs/bacflow-tools"
 
     # URL versionada (reprodutível) com fallback pra 'latest' se o layout do
     # servidor mudar. O gtdbtk_r<N>_data.tar.gz extrai numa pasta de topo
@@ -143,8 +176,26 @@ else
         if [ "${extract_ok}" = "1" ]; then
             rm -f "${GTDBTK_TARBALL}"
             if [ -d "${GTDBTK_DIR}/${GTDBTK_RELEASE}" ]; then
-                touch "${DB_STATUS_DIR}/gtdbtk.done"
-                echo "    concluído — ${GTDBTK_DIR}/${GTDBTK_RELEASE}"
+                # gtdbtk check_install faz hash check real dos arquivos de
+                # referência (sai com HASH MISMATCH se algo estiver
+                # corrompido/incompleto) -- é exatamente o que teria pego a
+                # suspeita de corrupção de banco que o Túlio relatou, antes
+                # de um run longo falhar no meio por causa disso. Precisa do
+                # env bacflow-gtdbtk (tem o binário gtdbtk), não do
+                # bacflow-tools (só tem aria2c/pigz p/ baixar/extrair).
+                echo "    extraído, validando com 'gtdbtk check_install'..."
+                conda deactivate
+                conda activate "${SCRIPT_DIR}/envs/bacflow-gtdbtk"
+                if GTDBTK_DATA_PATH="${GTDBTK_DIR}/${GTDBTK_RELEASE}" gtdbtk check_install; then
+                    touch "${DB_STATUS_DIR}/gtdbtk.done"
+                    echo "    concluído e validado — ${GTDBTK_DIR}/${GTDBTK_RELEASE}"
+                else
+                    echo "    ERRO: 'gtdbtk check_install' reportou HASH MISMATCH ou arquivo de"
+                    echo "    referência faltando. gtdbtk.done NÃO marcado -- banco em"
+                    echo "    ${GTDBTK_DIR}/${GTDBTK_RELEASE} precisa ser baixado de novo."
+                fi
+                conda deactivate
+                conda activate "${SCRIPT_DIR}/envs/bacflow-tools"
             else
                 echo "    ERRO: extraiu, mas não há pasta '${GTDBTK_RELEASE}' em ${GTDBTK_DIR}."
                 echo "    Apareceu: $(find "${GTDBTK_DIR}" -mindepth 1 -maxdepth 1 -type d -printf '%f ' 2>/dev/null)"
@@ -170,7 +221,7 @@ elif [ -L "${AMRFINDER_DIR}/latest" ] || { [ -d "${AMRFINDER_DIR}" ] && [ -n "$(
     echo "    banco já presente em ${AMRFINDER_DIR}, marcando sem baixar de novo."
     touch "${DB_STATUS_DIR}/amrfinder.done"
 else
-    conda activate bacflow-bakta
+    conda activate "${SCRIPT_DIR}/envs/bacflow-bakta"
     if retry_cmd amrfinder_update -d "${AMRFINDER_DIR}"; then
         touch "${DB_STATUS_DIR}/amrfinder.done"
         echo "    concluído."
