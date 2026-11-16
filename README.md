@@ -206,7 +206,15 @@ bash install_envs.sh
 
 The script automatically detects `mamba`, `micromamba` or `conda` (in that order of preference; bootstraps a fresh Miniforge if none is found), and installs the six environments **self-contained inside the repo** (`envs/bacflow-tools`, `envs/bacflow-medaka`, `envs/bacflow-checkm2`, `envs/bacflow-bakta`, `envs/bacflow-gtdbtk`, `envs/bacflow-abricate`, created with `--prefix` rather than as named global environments) and prints instructions for setting up `nextflow` in your terminal. Because they're self-contained, installation works the same way regardless of which Conda distribution is already on the machine (Miniforge, Anaconda, Miniconda, ...) or whether one is installed at all.
 
-**Databases (CheckM2 ~1.7GB, Bakta ~84GB, GTDB-Tk ~94GB, AMRFinderPlus ~240MB) download in the background**, not blocking the rest of the install — `install_envs.sh` launches `download_databases.sh` via `nohup`/`disown` (survives the terminal/SSH session closing) and returns immediately. Each database marks `db_status/<name>.done` on completion; skipped automatically on a re-run if already present. Check progress with:
+**Databases (CheckM2 ~1.7GB, Bakta ~84GB, GTDB-Tk ~94GB, AMRFinderPlus ~240MB) download in the background**, not blocking the rest of the install — `install_envs.sh` launches `download_databases.sh` via `nohup`/`disown` (survives the terminal/SSH session closing) and returns immediately. Each database marks `db_status/<name>.done` on completion; skipped automatically on a re-run if already present.
+
+**Where they go — `--db_root`:** by default the 4 databases are **self-contained inside the repo**, under `${projectDir}/dbs` — same reasoning as the conda envs above: it works out of the box on any account/machine, with no assumption about `$HOME`'s size or layout. Combined, the databases need roughly **180GB free** at that location. Override the root with `--db_root /your/path` (passed to both `download_databases.sh` and every `nextflow run bacflow.nf` invocation) when:
+- the disk where you cloned the repo is small (point it at a bigger disk/partition instead);
+- you want one shared copy of the databases reused across multiple clones or versions of bacflow, instead of re-downloading ~180GB per clone.
+
+> **Do not** let this default silently land on a small or shared `$HOME` partition — filling it stops unrelated processes on the machine from writing anywhere, not just bacflow (see [Important rules](#important-rules)).
+
+Check download progress with:
 ```bash
 tail -f logs/db_downloads.log      # live progress
 ls db_status/                      # what's already done
@@ -390,7 +398,11 @@ sample03,,data/A03/r1.fastq.gz,data/A03/r2.fastq.gz,
 | `--nextpolish_rounds` | `1` | NextPolish iterations (1–4; only with `--polisher nextpolish`) |
 | `--reference` | `null` | Draft for `reference` mode; QUAST comparison reference in `denovo` mode. When **not** provided in `denovo` mode, enables BUSCO pre/post-polish instead of the reference-based QUAST comparison |
 | `--busco_lineage` | `bacteria_odb10` | BUSCO lineage (only used when `--reference` is not provided) |
-| `--checkm2_db` | `~/checkm2_db/CheckM2_database/uniref100.KO.1.dmnd` | Path to the CheckM2 DIAMOND database (always runs, with or without `--reference`) |
+| `--db_root` | `${projectDir}/dbs` | Root directory for the 4 reference databases below (CheckM2/Bakta/GTDB-Tk/AMRFinder). Self-contained by default (same pattern as the conda envs under `envs/`) — lives inside the clone itself, so it works out of the box on any machine. Override with `--db_root /your/path` if the disk where the clone lives is small, or to share one copy of the databases across clones (see [Important rules](#important-rules)) |
+| `--checkm2_db` | `${db_root}/checkm2_db/CheckM2_database/uniref100.KO.1.dmnd` | Path to the CheckM2 DIAMOND database (always runs, with or without `--reference`) |
+| `--bakta_db` | `${db_root}/bakta_db/db` | Path to the Bakta database (annotation, always runs on the final assembly) |
+| `--gtdbtk_db` | `${db_root}/gtdbtk_db/release232` | Path to the GTDB-Tk reference data (taxonomy, always runs on the final assembly) |
+| `--amrfinder_db` | `${db_root}/amrfinder_db/latest` | Path to the AMRFinderPlus database (AMR genes, always runs on the final assembly) |
 | `--medaka_model` | *(platform-dependent)* | Overrides the default Medaka model |
 | `--t` | `8` | Executor's total CPU ceiling (not a per-task size — see [CPU control](#cpu-control)) |
 | `--cpus_low` / `--cpus_medium` / `--cpus_high` | `2` / `8` / `16` | Fixed CPUs per task for each `process_*` label |
@@ -818,6 +830,7 @@ Structure validated with a real end-to-end run on 2026-07-18–20: synthetic dat
 | **Never** run Polypolish after NextPolish | Degrades quality — order matters |
 | **Always** keep Medaka in an isolated environment | TensorFlow/ONNX conflicts with bioconda packages |
 | **Always** pre-install the envs before running | Modules reference them by absolute path (`${projectDir}/envs/bacflow-X`, self-contained inside the repo), not by the YAML or by name |
+| Reference databases live under `--db_root` (default `${projectDir}/dbs`, self-contained) | Override with `--db_root /your/path` on machines where the clone's disk is small — never let it fall back to a small/shared `$HOME` (see [Installation](#installation)) |
 | `--t` sets the executor's total budget, not a per-task size | Before v1.2.0 a single `process_high` task could request the entire `--t`, serializing large batches (see CPU control) — per-task cpus are now fixed (`--cpus_low`/`medium`/`high`) |
 | Short-only samples (Unicycler) **never** go through Polypolish/NextPolish | Unicycler already incorporates the short reads into the assembly — extra polishing would be redundant |
 | Use `-resume` whenever possible | Resumes from where it stopped without reprocessing completed steps |
