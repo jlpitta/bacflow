@@ -23,6 +23,7 @@ include { BUSCO; BUSCO_PREPOLISH; BUSCO_POSTPOLISH } from './modules/local/busco
 include { CHECKM2; CHECKM2_PREPOLISH; CHECKM2_POSTPOLISH } from './modules/local/checkm2'
 include { MULTIQC } from './modules/local/multiqc'
 include { SAMPLE_SUMMARY; DASHBOARD } from './modules/local/dashboard'
+include { DNAAPLER_FLYE; DNAAPLER_UNICYCLER } from './modules/local/dnaapler'
 include { BAKTA } from './modules/local/bakta'
 include { GTDBTK } from './modules/local/gtdbtk'
 include { MATCH_ORGANISM; AMRFINDER_PREPOLISH; AMRFINDER_POSTPOLISH } from './modules/local/amrfinder'
@@ -423,6 +424,15 @@ workflow {
         CHECKM2_POSTPOLISH(ch_draft_flye_final)
         ch_multiqc_files = ch_multiqc_files.mix(QUAST_POSTPOLISH.out.report, CHECKM2_POSTPOLISH.out.report)
 
+        // Reorientação de contigs circulares (dnaapler) -- depois do QC
+        // pós-polish de propósito: reorientação não muda conteúdo da
+        // sequência, só o ponto de início/fita, então QUAST/CheckM2 acima
+        // são indiferentes à ordem. join() com FLYE.out.info (mesmo universo
+        // de amostras de ch_draft_flye_final -- ambos vêm da mesma chamada
+        // FLYE) pra saber quais contigs são de fato circulares.
+        DNAAPLER_FLYE(ch_draft_flye_final.join(FLYE.out.info))
+        def ch_draft_flye_reoriented = DNAAPLER_FLYE.out.assembly
+
         // ── Unicycler path (short-read-only samples) ────────────────────────────
         def ch_uni_input = branched.unicycler_path
             .map { s, lr, r1, r2, gs -> tuple(s) }
@@ -442,18 +452,28 @@ workflow {
         CHECKM2(ch_draft_uni)
         ch_multiqc_files = ch_multiqc_files.mix(QUAST.out.report, CHECKM2.out.report)
 
+        // Mesma reorientação de contigs circulares da rota Flye acima, mas
+        // lendo a circularidade direto do header do próprio FASTA do
+        // Unicycler ('circular=true') -- ver modules/local/dnaapler.nf.
+        DNAAPLER_UNICYCLER(ch_draft_uni)
+        def ch_draft_uni_reoriented = DNAAPLER_UNICYCLER.out.assembly
+
         // ── annotation (final assembly, both paths) ──────────────────────────
         // Bakta runs once on the final assembly regardless of path — same
         // "merge both paths via mix()" reasoning as SAMPLE_SUMMARY below,
         // since flye_path and unicycler_path are not mutually exclusive within
-        // denovo mode.
-        BAKTA(ch_draft_flye_final.mix(ch_draft_uni))
+        // denovo mode. Usa a versão já reorientada (dnaapler) das duas rotas
+        // -- importante rodar isso ANTES da anotação, já que reorientar
+        // depois invalidaria as coordenadas dos genes já anotados.
+        def ch_draft_annot = ch_draft_flye_reoriented.mix(ch_draft_uni_reoriented)
+
+        BAKTA(ch_draft_annot)
         ch_bakta_out = ch_bakta_out.mix(BAKTA.out.report)
 
-        GTDBTK(ch_draft_flye_final.mix(ch_draft_uni))
+        GTDBTK(ch_draft_annot)
         ch_gtdbtk_out = ch_gtdbtk_out.mix(GTDBTK.out.report)
 
-        ABRICATE(ch_draft_flye_final.mix(ch_draft_uni))
+        ABRICATE(ch_draft_annot)
         ch_abricate_out = ch_abricate_out.mix(ABRICATE.out.report)
 
         // ── AMR (final assembly) ──────────────────────────────────────────────

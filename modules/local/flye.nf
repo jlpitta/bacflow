@@ -13,7 +13,10 @@ process FLYE {
 
     output:
     tuple val(sample), path("${sample}.assembly.fasta"), emit: assembly
-    path "flye_output/assembly_info.txt", emit: info
+    // Tupled com sample (não só 'path') pra poder dar join() com
+    // ch_draft_flye_final em bacflow.nf -- usado pelo DNAAPLER_FLYE pra
+    // saber quais contigs são de fato circulares (coluna 'circ.').
+    tuple val(sample), path("flye_output/assembly_info.txt"), emit: info
 
     script:
     """
