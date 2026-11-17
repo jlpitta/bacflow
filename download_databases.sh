@@ -11,6 +11,30 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DB_STATUS_DIR="${SCRIPT_DIR}/db_status"
 mkdir -p "${DB_STATUS_DIR}"
 
+# Mesmo params.db_root do nextflow.config (default ${projectDir}/dbs,
+# self-contained) -- aceita --db_root=/caminho ou --db_root /caminho pra
+# reaproveitar bases já baixadas fora do clone (ex: disco cheio na bioinfo3,
+# 2026-11-16). Sem isso o script e o pipeline divergiriam sobre onde as
+# bases vivem.
+DB_ROOT="${SCRIPT_DIR}/dbs"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --db_root=*)
+            DB_ROOT="${1#--db_root=}"
+            shift
+            ;;
+        --db_root)
+            DB_ROOT="$2"
+            shift 2
+            ;;
+        *)
+            echo "ERRO: argumento desconhecido: $1"
+            exit 1
+            ;;
+    esac
+done
+mkdir -p "${DB_ROOT}"
+
 # Acha o conda.sh de QUALQUER instalação já em uso (miniforge3, anaconda3,
 # miniconda3, mambaforge...) em vez de assumir ~/miniforge3 — o hardcode
 # antigo quebrava em servidor que só tem outra distribuição (ex: anaconda3
@@ -49,9 +73,9 @@ retry_cmd() {
     done
 }
 
-CHECKM2_DB="${HOME}/checkm2_db/CheckM2_database/uniref100.KO.1.dmnd"
-BAKTA_DB="${HOME}/bakta_db/db"
-GTDBTK_DIR="${HOME}/gtdbtk_db"
+CHECKM2_DB="${DB_ROOT}/checkm2_db/CheckM2_database/uniref100.KO.1.dmnd"
+BAKTA_DB="${DB_ROOT}/bakta_db/db"
+GTDBTK_DIR="${DB_ROOT}/gtdbtk_db"
 
 # Release do GTDB-Tk. DEVE bater com o nome da pasta em params.gtdbtk_db do
 # nextflow.config (hoje: gtdbtk_db/release232). Baixar de 'latest' não é
@@ -71,7 +95,7 @@ else
     # self-contained em ${SCRIPT_DIR}/envs/bacflow-X, não registrados por
     # nome no conda global, então 'conda activate bacflow-X' não os acha.
     conda activate "${SCRIPT_DIR}/envs/bacflow-checkm2"
-    if retry_cmd checkm2 database --download --path "${HOME}/checkm2_db"; then
+    if retry_cmd checkm2 database --download --path "${DB_ROOT}/checkm2_db"; then
         # checkm2 não tem comando de validação de hash do banco -- 'testrun'
         # é o próprio smoke test oficial do projeto: roda os modelos contra
         # 3 genomas de teste embutidos, usando o banco recém-baixado de
@@ -99,7 +123,18 @@ elif [ -d "${BAKTA_DB}" ] && [ -n "$(ls -A "${BAKTA_DB}" 2>/dev/null)" ]; then
     touch "${DB_STATUS_DIR}/bakta.done"
 else
     conda activate "${SCRIPT_DIR}/envs/bacflow-bakta"
-    if retry_cmd bakta_db download --output "${HOME}/bakta_db" --type full; then
+    # Se já existe um tarball local (ex: download anterior que baixou o
+    # arquivo mas teve a extração interrompida), instala a partir dele em
+    # vez de rebaixar ~30GB -- 'bakta_db install' é o subcomando do próprio
+    # bakta pra isso (ao contrário de 'download', não fala com a rede).
+    BAKTA_TARBALL="$(find "${DB_ROOT}/bakta_db" -maxdepth 1 -name '*.tar.xz' 2>/dev/null | head -n1)"
+    if [ -n "${BAKTA_TARBALL}" ]; then
+        echo "    tarball local encontrado em ${BAKTA_TARBALL}, instalando sem rebaixar..."
+        bakta_download_step() { bakta_db install --db-file "${BAKTA_TARBALL}" --output "${DB_ROOT}/bakta_db"; }
+    else
+        bakta_download_step() { bakta_db download --output "${DB_ROOT}/bakta_db" --type full; }
+    fi
+    if retry_cmd bakta_download_step; then
         # bakta_db não expõe um subcomando de verificação própria (ao
         # contrário do gtdbtk check_install) nem um hash fácil de conferir
         # aqui (o MD5 publicado no Zenodo é por release e ficaria defasado
@@ -214,7 +249,7 @@ echo "=== $(date -Iseconds) — AMRFinderPlus ==="
 # acoplar a atualização do Bakta com o módulo de AMR do bacflow. Usa o env
 # bacflow-bakta mesmo (já traz amrfinder_update como dependência do Bakta),
 # sem criar um quarto ambiente conda só pra isso.
-AMRFINDER_DIR="${HOME}/amrfinder_db"
+AMRFINDER_DIR="${DB_ROOT}/amrfinder_db"
 if [ -f "${DB_STATUS_DIR}/amrfinder.done" ]; then
     echo "    já concluído, pulando."
 elif [ -L "${AMRFINDER_DIR}/latest" ] || { [ -d "${AMRFINDER_DIR}" ] && [ -n "$(find "${AMRFINDER_DIR}" -mindepth 1 -maxdepth 1 -type d 2>/dev/null)" ]; }; then

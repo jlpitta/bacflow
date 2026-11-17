@@ -135,7 +135,7 @@ step_end
 step_start "Disparando downloads de bancos em background (CheckM2/Bakta/GTDB-Tk)"
 mkdir -p "${SCRIPT_DIR}/logs" "${SCRIPT_DIR}/db_status"
 chmod +x "${SCRIPT_DIR}/download_databases.sh"
-nohup bash "${SCRIPT_DIR}/download_databases.sh" > "${SCRIPT_DIR}/logs/db_downloads.log" 2>&1 &
+nohup bash "${SCRIPT_DIR}/download_databases.sh" "$@" > "${SCRIPT_DIR}/logs/db_downloads.log" 2>&1 &
 disown
 step_end
 echo "    em background — acompanhar com: tail -f ${SCRIPT_DIR}/logs/db_downloads.log"
