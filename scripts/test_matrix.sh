@@ -42,8 +42,22 @@ MYCO_SR2="genome_test/mycoplasma_genitalium_synthetic/short_reads_2.fastq.gz"
 MYCO_REF="genome_test/mycoplasma_genitalium_synthetic/reference.fasta"
 MYCO_GSIZE="580000"
 
-source "$HOME/miniforge3/etc/profile.d/conda.sh"
-conda activate bacflow-tools
+# Acha o conda.sh de qualquer instalação em uso (miniforge3, anaconda3,
+# mambaforge...) e ativa pelo PREFIXO, não pelo nome -- mesmo bug/fix já
+# aplicado em download_databases.sh (commit d428fab): os envs são
+# self-contained em envs/bacflow-X (prefixo), não registrados por nome no
+# conda global, então "conda activate bacflow-tools" por nome nunca resolve
+# (falha com EnvironmentNameNotFound, silenciosamente ignorado por este
+# script não ter 'set -e', deixando a suíte inteira rodar sem nenhum env
+# ativado e todo teste falhando de um jeito confuso).
+if command -v conda &>/dev/null; then
+    CONDA_BASE="$(conda info --base)"
+elif command -v mamba &>/dev/null; then
+    CONDA_BASE="$(mamba info --base 2>/dev/null)"
+fi
+CONDA_BASE="${CONDA_BASE:-${HOME}/miniforge3}"
+source "${CONDA_BASE}/etc/profile.d/conda.sh"
+conda activate "${REPO_DIR}/envs/bacflow-tools"
 
 declare -a TEST_IDS=(D1 D2 D3 D4 D5 D6 D7 D8 D9 D10 R1 R2 R3 R4 R5 R6 S1 S2 S3 O1)
 declare -A TEST_DESC=(
