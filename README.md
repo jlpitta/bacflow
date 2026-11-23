@@ -74,7 +74,7 @@ A single `--samplesheet` can freely mix hybrid, long-only and short-only samples
 Does the sample have long_reads?
 │
 ├── YES
-│    NanoFilt¹ → Flye → Racon (opt.) → Medaka
+│    chopper¹ → Flye → Racon (opt.) → Medaka
 │    │
 │    ├─► QUAST³/BUSCO⁴/CheckM2⁵/AMRFinder¹⁰ (pre-polish)
 │    │
@@ -98,7 +98,7 @@ Both branches converge on the final assembly (per sample):
   ▼
   MultiQC⁶ / Dashboard⁹  (end of run, all samples together)
 
-¹ NanoFilt is bracketed by raw-vs-trimmed QC: NanoStat (before/after) + NanoComp
+¹ chopper is bracketed by raw-vs-trimmed QC: NanoStat (before/after) + NanoComp
   (comparative HTML) — always runs in parallel, does not block the flow
 ² FASTP is bracketed by raw-vs-trimmed QC: FastQC (before/after) — always runs
   in parallel, does not block the flow
@@ -158,9 +158,9 @@ See [Read QC](#read-qc-raw-vs-trimmed) for details on where each report is gener
 
 | Step | Tool | Function |
 |---|---|---|
-| Long read QC (raw/trimmed) | NanoStat | Statistics before and after NanoFilt |
+| Long read QC (raw/trimmed) | NanoStat | Statistics before and after chopper |
 | Long read QC (comparative) | NanoComp | Comparative raw-vs-trimmed HTML per sample |
-| Long read filtering | NanoFilt | Q-score ≥ 10, length ≥ 500 bp |
+| Long read filtering | chopper | Q-score ≥ 10, length ≥ 500 bp |
 | Short read QC (raw/trimmed) | FastQC | Report before and after FASTP |
 | Short read filtering | FASTP | Q ≥ 20, length ≥ 50 bp |
 | Downsampling | SeqKit | Cap the number of reads (optional) |
@@ -256,9 +256,10 @@ ls envs/ | grep bacflow-
 
 | Environment | YAML | Tools |
 |---|---|---|
-| `bacflow-tools` | `envs/tools.yaml` | nextflow=26.04.6, nanofilt, nanostat, fastp, fastqc=0.12.1, nanocomp=1.25.6, busco=6.1.0, flye, unicycler, minimap2, racon, seqkit, samtools, polypolish, nextpolish, bwa, quast, multiqc=1.35 |
+| `bacflow-tools` | `envs/tools.yaml` | nextflow=26.04.6, rasusa, nanostat, fastp, fastqc=0.12.1, nanocomp=1.25.6, busco=6.1.0, flye, unicycler, minimap2, racon, seqkit, samtools, polypolish, nextpolish, bwa, quast, multiqc=1.35, dnaapler |
 | `bacflow-medaka` | `envs/medaka.yaml` | medaka=1.11.3, setuptools=69.5.1 (**isolated** — TensorFlow/ONNX conflict with bioconda) |
 | `bacflow-checkm2` | `envs/checkm2.yaml` | checkm2=1.1.0 (**isolated** — real dependency conflict with `bacflow-tools`, discovered in practice) |
+| `bacflow-chopper` | `envs/chopper.yaml` | chopper=0.15.0 (**isolated** — its bioconda build requires `libzlib>=1.3.2`, which conflicts with bwa/flye/quast holding `bacflow-tools` on the 1.2.x zlib family) |
 | `bacflow-bakta` | `envs/bakta.yaml` | bakta=1.12.0 (installed cleanly on first try — no dependency conflict found) |
 | `bacflow-gtdbtk` | `envs/gtdbtk.yaml` | gtdbtk=2.7.2 (installed cleanly on first try — no dependency conflict found) |
 | `bacflow-abricate` | `envs/abricate.yaml` | abricate=1.0.1 (isolated for consistency with the other single-tool environments above; ships its own bundled reference databases, incl. VFDB — no external download needed, just `abricate --setupdb`, run once by `install_envs.sh`) |
@@ -276,6 +277,22 @@ AMRFinderPlus (used to pick the right organism-specific database for genomic-sur
 `abricate` (VFDB virulence factors, complementing AMRFinderPlus — see footnote 11 in [Overview](#overview)) does get its own isolated environment, since it isn't a dependency of anything else already installed. Unlike the other databases in this section, VFDB needs no separate download: `abricate` ships several reference databases bundled inside its own conda package, and `install_envs.sh` runs `abricate --setupdb` once (local `makeblastdb` formatting only, no network access) right after creating the environment.
 
 > `NanoComp` comes from the bioconda package **`nanocomp`**, not `nanoplot` (which provides `NanoPlot`, a different tool — a detailed single-dataset report, without comparison).
+
+### Database maintenance
+
+`download_databases.sh`'s own "already present? skip" check has no idea whether a database is *current* — it was built purely to avoid re-downloading on a repeat install, not to track upstream releases. `--check_db_updates` and `--update_db` close that gap:
+
+- **`--check_db_updates`** reports local vs. latest remote version for all four databases and exits — read-only, never downloads anything. Safe to run as the first line of every PBS/batch job for reproducibility logging (which exact database versions produced this run's results).
+- **`--update_db`** force-updates whatever `--check_db_updates` found out of date, and exits (it does not run the pipeline). **Never run this automatically inside a batch job** — it's a deliberate manual step, run on the head node before submitting a real job, so a mid-campaign resubmission can't silently change a database version underneath you.
+
+Each database is versioned (and checked) differently, since there's no single remote endpoint that covers all four:
+
+| Database | How the local version is tracked | How the remote check works | Auto-updated by `--update_db`? |
+|---|---|---|---|
+| AMRFinderPlus | Dated folder name under `amrfinder_db/` (e.g. `2026-10-29.1`), `latest` symlink | NCBI FTP directory listing (`.../database/<compatible-version>/`) | Yes — `amrfinder_update` is already idempotent (no-ops if current) |
+| Bakta | `bakta_db/db/version.json` (major/minor/date, written by `bakta_db` itself) | Zenodo's "concept DOI" (groups every version of the record; `/versions/latest` resolves to whichever is current) | Yes — old copy renamed aside, `download_databases.sh` re-run for just this database |
+| GTDB-Tk | Folder name under `gtdbtk_db/` (e.g. `release232`) | GTDB release index (`data.gtdb.ecogenomic.org/releases/`) | **No, by design** — `download_databases.sh` pins a specific release on purpose (see its `GTDBTK_RELEASE` comment: downloading `latest` isn't reproducible). A newer release is reported but must be adopted manually: bump `GTDBTK_RELEASE`/`GTDBTK_RELEASE_SUBDIR` in `download_databases.sh` *and* `--gtdbtk_db` in `nextflow.config` together, then re-run `download_databases.sh` |
+| CheckM2 | Package version pinned in `envs/checkm2.yaml` | *(none)* — the DIAMOND database has no independent remote versioning; its version is resolved entirely by the installed `checkm2` package itself (`checkm2/versionControl.py`) | No — bump the pin in `envs/checkm2.yaml`, reinstall the env, then re-run `download_databases.sh` |
 
 ---
 
@@ -372,7 +389,7 @@ sample03,,data/A03/r1.fastq.gz,data/A03/r2.fastq.gz,
 
 - `sample01` (long + short): Flye → Medaka → QUAST pre-polish → Polypolish → QUAST post-polish
 - `sample02` (long only): Flye → Medaka → QUAST pre-polish → QUAST post-polish (identical, no polishing — no sample is silently dropped from the results just for lacking short reads)
-- `sample03` (short only): Unicycler → QUAST directly (single call), no NanoFilt/Racon/Medaka/polish; `genome_size` can be left empty, since only Flye uses that parameter
+- `sample03` (short only): Unicycler → QUAST directly (single call), no chopper/Racon/Medaka/polish; `genome_size` can be left empty, since only Flye uses that parameter
 
 - Samples are processed in **parallel**, bounded by the global `--t`
 - `genome_size` can be a CSV column (per sample) or a global `--genome_size` parameter; it's only required for samples with `long_reads`
@@ -406,9 +423,14 @@ sample03,,data/A03/r1.fastq.gz,data/A03/r2.fastq.gz,
 | `--medaka_model` | *(platform-dependent)* | Overrides the default Medaka model |
 | `--t` | `8` | Executor's total CPU ceiling (not a per-task size — see [CPU control](#cpu-control)) |
 | `--cpus_low` / `--cpus_medium` / `--cpus_high` | `2` / `8` / `16` | Fixed CPUs per task for each `process_*` label |
-| `--min_quality` | `10` | Minimum NanoFilt Q-score |
-| `--min_length` | `500` | Minimum NanoFilt read length (bp) |
-| `--downsample` | `0` | Max reads for assembly (`0` = no limit; e.g. `200000` to save RAM) |
+| `--min_quality` | `10` | Minimum chopper Q-score |
+| `--min_length` | `500` | Minimum chopper read length (bp) |
+| `--target_coverage` | `0` | rasusa target coverage (e.g. `100`); takes priority over `--downsample` when both are set (`0` = disabled) |
+| `--downsample` | `0` | Legacy: max reads for assembly via `seqkit head` (fixed count, not coverage-aware; `0` = no limit) |
+| `--gtdbtk_batch` | `false` | Classify GTDB-Tk in batches instead of one call per sample — pays the ~94GB database load cost once per batch instead of once per sample (biggest performance lever in the pipeline; see [Database maintenance](#database-maintenance)) |
+| `--gtdbtk_batch_size` | `20` | Samples per GTDB-Tk batch, only with `--gtdbtk_batch` |
+| `--check_db_updates` | `false` | Report local vs. latest remote version of each database and exit. Read-only, never downloads anything |
+| `--update_db` | `false` | Force-update out-of-date databases and exit (does not run the pipeline). Never run automatically inside a batch job — GTDB-Tk is not auto-updated by design |
 | `--outdir` | `results` | Output directory |
 | `--pbs_queue` / `--pbs_queue_size` | *(cluster default)* / `50` | Only with `-profile pbs` — PBS queue name and max concurrent jobs |
 | `--slurm_partition` / `--slurm_queue_size` | *(cluster default)* / `50` | Only with `-profile slurm` — Slurm partition and max concurrent jobs |
@@ -421,12 +443,12 @@ Runs **automatically on every run**, regardless of which of the 7 flows or mode 
 
 | Read type | Before filtering | Tool | After filtering | Where to compare |
 |---|---|---|---|---|
-| Long reads | `NANOSTAT_RAW` on the original FASTQ | NanoFilt (Q/length) | `NANOSTAT_TRIMMED` on `lr.filtered` | `NANOCOMP` — single HTML with both side by side |
+| Long reads | `NANOSTAT_RAW` on the original FASTQ | chopper (Q/length) | `NANOSTAT_TRIMMED` on `lr.filtered` | `NANOCOMP` — single HTML with both side by side |
 | Short reads | `FASTQC_RAW` on the original R1/R2 | FASTP (trim + filter) | `FASTQC_TRIMMED` on the cleaned R1/R2 | Open both FastQC HTMLs side by side |
 
-- NanoStat/NanoComp use the long reads **before `--downsample`** — downsampling is a subsampling reduction, not a quality change, so it's kept out of this comparison (but the NanoFilt quality filter is captured).
+- NanoStat/NanoComp use the long reads **before `--downsample`** — downsampling is a subsampling reduction, not a quality change, so it's kept out of this comparison (but the chopper quality filter is captured).
 - Short-read-only samples (no `long_reads`) only produce short-read QC (FastQC); hybrid or long-only samples produce both.
-- No new parameters — the thresholds used in the "trimmed" report are the same as `--min_quality`/`--min_length` (NanoFilt) and FASTP's fixed defaults (Q≥20, length≥50bp).
+- No new parameters — the thresholds used in the "trimmed" report are the same as `--min_quality`/`--min_length` (chopper) and FASTP's fixed defaults (Q≥20, length≥50bp).
 
 ---
 
@@ -646,7 +668,7 @@ Several samples at once, with different profiles (hybrid/long-only/short-only)?
 
 | Level | Processes | CPUs per task (default) | Override |
 |---|---|---|---|
-| `process_low` | NanoFilt, FASTP, FastQC, NanoStat, NanoComp, QUAST (+ pre/post-polish), AMRFinderPlus, MATCH_ORGANISM, abricate, MultiQC | 2 | `--cpus_low` |
+| `process_low` | chopper, rasusa, FASTP, FastQC, NanoStat, NanoComp, QUAST (+ pre/post-polish), AMRFinderPlus, MATCH_ORGANISM, abricate, MultiQC | 2 | `--cpus_low` |
 | `process_medium` | Racon, Medaka, Polypolish, NextPolish, BUSCO, CheckM2 (+ pre/post-polish), Bakta, GTDB-Tk | 8 | `--cpus_medium` |
 | `process_high` | Flye, Unicycler | 16 | `--cpus_high` |
 
@@ -746,12 +768,13 @@ bacflow/
 │   ├── mycoplasma_genitalium_synthetic/
 │   └── staphylococcus_aureus_real/
 └── modules/local/
-    ├── nanofilt.nf
+    ├── chopper.nf
     ├── nanostat.nf        # NANOSTAT_RAW + NANOSTAT_TRIMMED
     ├── nanocomp.nf        # raw-vs-trimmed comparison (long reads)
     ├── fastp.nf
     ├── fastqc.nf          # FASTQC_RAW + FASTQC_TRIMMED
-    ├── seqkit_downsample.nf
+    ├── seqkit_downsample.nf  # legacy fixed-count downsample (--downsample)
+    ├── rasusa.nf           # coverage-target downsample (--target_coverage, default)
     ├── flye.nf
     ├── unicycler.nf
     ├── racon.nf
@@ -761,8 +784,9 @@ bacflow/
     ├── quast.nf           # QUAST + QUAST_PREPOLISH + QUAST_POSTPOLISH
     ├── busco.nf           # BUSCO + BUSCO_PREPOLISH + BUSCO_POSTPOLISH
     ├── checkm2.nf          # CHECKM2 + CHECKM2_PREPOLISH + CHECKM2_POSTPOLISH
+    ├── dnaapler.nf         # DNAAPLER_FLYE + DNAAPLER_UNICYCLER (circular contig reorientation)
     ├── bakta.nf            # BAKTA
-    ├── gtdbtk.nf           # GTDBTK
+    ├── gtdbtk.nf           # GTDBTK (per-sample) + GTDBTK_BATCH/SPLIT_GTDBTK (--gtdbtk_batch)
     ├── amrfinder.nf        # MATCH_ORGANISM + AMRFINDER_PREPOLISH + AMRFINDER_POSTPOLISH
     ├── abricate.nf         # ABRICATE (VFDB virulence factors)
     ├── multiqc.nf          # MULTIQC
@@ -782,7 +806,7 @@ results/
 └── {sample}/
     ├── qc/
     │   ├── nanostat_raw/                     {sample}.nanostat_raw.txt
-    │   ├── nanofilt/                         {sample}.filtered.fastq.gz
+    │   ├── chopper/                          {sample}.filtered.fastq.gz
     │   ├── nanostat_trimmed/                 {sample}.nanostat_trimmed.txt
     │   ├── nanocomp/                         NanoComp-report.html, NanoStats.txt
     │   ├── fastqc_raw/                       *_fastqc.html, *_fastqc.zip
