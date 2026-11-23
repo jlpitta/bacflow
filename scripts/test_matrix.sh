@@ -19,7 +19,13 @@ cd "$REPO_DIR"
 
 THREADS="${THREADS:-32}"
 STOP_ON_FAIL=0
-[[ "${1:-}" == "--stop-on-fail" ]] && STOP_ON_FAIL=1
+STUB_RUN=0
+for arg in "$@"; do
+  case "$arg" in
+    --stop-on-fail) STOP_ON_FAIL=1 ;;
+    --stub) STUB_RUN=1 ;;
+  esac
+done
 
 LOG_DIR="test_matrix_logs"
 mkdir -p "$LOG_DIR"
@@ -113,6 +119,22 @@ build_args() {
   esac
 }
 
+# Combinações extras dos flags --gtdbtk_batch/--checkm2_batch sobre um
+# subconjunto representativo, além da matriz padrão (que roda sem nenhum
+# deles -- comportamento legado). D8/S2 isolam --checkm2_batch sozinho
+# (D8 é lote-de-1, S2 tem amostras reais múltiplas via samplesheet --
+# exercita o agrupamento de verdade); D1/D9/S1 isolam --gtdbtk_batch
+# (já cobertos antes); S3 combina os dois batches de uma vez.
+declare -A EXTRA_FLAGS=(
+  [D1]="--gtdbtk_batch --gtdbtk_batch_size 1"
+  [D5]="--target_coverage 100"
+  [D8]="--checkm2_batch --checkm2_batch_size 1"
+  [D9]="--gtdbtk_batch"
+  [S1]="--gtdbtk_batch --gtdbtk_batch_size 2 --target_coverage 50"
+  [S2]="--checkm2_batch --checkm2_batch_size 2"
+  [S3]="--gtdbtk_batch --checkm2_batch"
+)
+
 echo "| id | descricao | status | duracao(s) | succeeded | failed | erro |" > "$SUMMARY"
 echo "|---|---|---|---|---|---|---|" >> "$SUMMARY"
 
@@ -120,14 +142,19 @@ for id in "${TEST_IDS[@]}"; do
   echo "=== [$id] ${TEST_DESC[$id]} ==="
   args=()
   build_args "$id" args
+  extra="${EXTRA_FLAGS[$id]:-}"
 
   outdir="test_run_${id}"
   workdir="work_test_${id}"
   logfile="$LOG_DIR/${id}.log"
   rm -rf "$outdir" "$workdir"
 
+  stub_flag=()
+  [[ $STUB_RUN -eq 1 ]] && stub_flag=(-stub-run)
+
   start_ts=$(date +%s)
-  nextflow run bacflow.nf -w "$workdir" --outdir "$outdir" "${args[@]}" > "$logfile" 2>&1
+  # shellcheck disable=SC2086
+  nextflow run bacflow.nf -w "$workdir" --outdir "$outdir" "${stub_flag[@]}" "${args[@]}" $extra > "$logfile" 2>&1
   exit_code=$?
   end_ts=$(date +%s)
   duration=$(( end_ts - start_ts ))
@@ -135,11 +162,13 @@ for id in "${TEST_IDS[@]}"; do
   succeeded=$(grep -oE 'Succeeded[[:space:]]*:[[:space:]]*[0-9]+' "$logfile" | grep -oE '[0-9]+' | tail -1)
   failed=$(grep -oE 'Failed[[:space:]]*:[[:space:]]*[0-9]+' "$logfile" | grep -oE '[0-9]+' | tail -1)
 
-  err_line="-"
+  err_line="${extra:+extra: $extra}"
+  [[ -z "$err_line" ]] && err_line="-"
   if [[ $exit_code -ne 0 ]]; then
     status="FAIL"
-    err_line=$(grep -m1 -E 'ERROR ~|Exception' "$logfile" | tr '|' '¦' | cut -c1-160)
-    [[ -z "$err_line" ]] && err_line="(exit $exit_code, ver $logfile)"
+    fail_line=$(grep -m1 -E 'ERROR ~|Exception' "$logfile" | tr '|' '¦' | cut -c1-160)
+    [[ -z "$fail_line" ]] && fail_line="(exit $exit_code, ver $logfile)"
+    err_line="${extra:+[extra: $extra] }$fail_line"
   else
     status="PASS"
   fi
