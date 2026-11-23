@@ -21,7 +21,7 @@ include { POLYPOLISH        } from './modules/local/polypolish'
 include { NEXTPOLISH        } from './modules/local/nextpolish'
 include { QUAST; QUAST_PREPOLISH; QUAST_POSTPOLISH } from './modules/local/quast'
 include { BUSCO; BUSCO_PREPOLISH; BUSCO_POSTPOLISH } from './modules/local/busco'
-include { CHECKM2; CHECKM2_PREPOLISH; CHECKM2_POSTPOLISH } from './modules/local/checkm2'
+include { CHECKM2; CHECKM2_PREPOLISH; CHECKM2_POSTPOLISH; CHECKM2_BATCH; SPLIT_CHECKM2 } from './modules/local/checkm2'
 include { MULTIQC } from './modules/local/multiqc'
 include { SAMPLE_SUMMARY; DASHBOARD } from './modules/local/dashboard'
 include { DNAAPLER_FLYE; DNAAPLER_UNICYCLER } from './modules/local/dnaapler'
@@ -155,6 +155,9 @@ def help_message() {
       --gtdbtk_batch          Classify GTDB-Tk in batches instead of one call per sample (pays the ~94GB database
                                load cost once per batch instead of once per sample) [default: false]
       --gtdbtk_batch_size N   Samples per GTDB-Tk batch, only with --gtdbtk_batch [default: 20]
+      --checkm2_batch         Run CheckM2 in batches instead of one call per sample (same idea as --gtdbtk_batch;
+                               smaller absolute gain -- CheckM2's DB is ~2.9GB vs GTDB-Tk's ~94GB) [default: false]
+      --checkm2_batch_size N  Samples per CheckM2 batch, only with --checkm2_batch [default: 20]
 
     Database maintenance:
       --check_db_updates      Report local vs. latest remote version of each database (CheckM2/Bakta/GTDB-Tk/
@@ -203,6 +206,82 @@ workflow RUN_GTDBTK {
     } else {
         GTDBTK(ch_assemblies)
         ch_out = GTDBTK.out.report
+    }
+
+    emit:
+    report = ch_out
+}
+
+// ─── CheckM2: por-amostra ou em lotes (--checkm2_batch) ──────────────────────
+// Mesmo padrão de RUN_GTDBTK acima, mas em 3 variantes porque CheckM2 é
+// chamado em 3 contextos diferentes no pipeline (CHECKM2/CHECKM2_PREPOLISH/
+// CHECKM2_POSTPOLISH, cada um com seu próprio publishDir no caminho
+// não-batch) -- o comando de fato rodado em modo batch é idêntico nos três,
+// então CHECKM2_BATCH/SPLIT_CHECKM2 (modules/local/checkm2.nf) são
+// compartilhados pelas 3 variantes.
+workflow RUN_CHECKM2 {
+    take:
+    ch_assemblies   // tuple(sample, path)
+
+    main:
+    def ch_out
+    if (params.checkm2_batch) {
+        def ch_batched = ch_assemblies
+            .buffer(size: (params.checkm2_batch_size as int), remainder: true)
+            .map { batch -> tuple(batch.collect { it[0] }, batch.collect { it[1] }) }
+        CHECKM2_BATCH(ch_batched)
+        SPLIT_CHECKM2(CHECKM2_BATCH.out.report)
+        ch_out = SPLIT_CHECKM2.out.split
+            .flatMap { samples, dir -> samples.collect { s -> tuple(s, file("${dir}/${s}_checkm2")) } }
+    } else {
+        CHECKM2(ch_assemblies)
+        ch_out = CHECKM2.out.report
+    }
+
+    emit:
+    report = ch_out
+}
+
+workflow RUN_CHECKM2_PREPOLISH {
+    take:
+    ch_assemblies   // tuple(sample, path)
+
+    main:
+    def ch_out
+    if (params.checkm2_batch) {
+        def ch_batched = ch_assemblies
+            .buffer(size: (params.checkm2_batch_size as int), remainder: true)
+            .map { batch -> tuple(batch.collect { it[0] }, batch.collect { it[1] }) }
+        CHECKM2_BATCH(ch_batched)
+        SPLIT_CHECKM2(CHECKM2_BATCH.out.report)
+        ch_out = SPLIT_CHECKM2.out.split
+            .flatMap { samples, dir -> samples.collect { s -> tuple(s, file("${dir}/${s}_checkm2")) } }
+    } else {
+        CHECKM2_PREPOLISH(ch_assemblies)
+        ch_out = CHECKM2_PREPOLISH.out.report
+    }
+
+    emit:
+    report = ch_out
+}
+
+workflow RUN_CHECKM2_POSTPOLISH {
+    take:
+    ch_assemblies   // tuple(sample, path)
+
+    main:
+    def ch_out
+    if (params.checkm2_batch) {
+        def ch_batched = ch_assemblies
+            .buffer(size: (params.checkm2_batch_size as int), remainder: true)
+            .map { batch -> tuple(batch.collect { it[0] }, batch.collect { it[1] }) }
+        CHECKM2_BATCH(ch_batched)
+        SPLIT_CHECKM2(CHECKM2_BATCH.out.report)
+        ch_out = SPLIT_CHECKM2.out.split
+            .flatMap { samples, dir -> samples.collect { s -> tuple(s, file("${dir}/${s}_checkm2")) } }
+    } else {
+        CHECKM2_POSTPOLISH(ch_assemblies)
+        ch_out = CHECKM2_POSTPOLISH.out.report
     }
 
     emit:
@@ -450,8 +529,9 @@ workflow {
         // contaminação — a contaminação é uma dimensão que nem QUAST nem BUSCO
         // cobrem, então vale a pena mesmo quando a montagem já está bem avaliada
         // pelos outros dois
-        CHECKM2_PREPOLISH(ch_draft_flye)
-        ch_multiqc_files = ch_multiqc_files.mix(QUAST_PREPOLISH.out.report, CHECKM2_PREPOLISH.out.report)
+        RUN_CHECKM2_PREPOLISH(ch_draft_flye)
+        def ch_checkm2_prepolish_flye = RUN_CHECKM2_PREPOLISH.out.report
+        ch_multiqc_files = ch_multiqc_files.mix(QUAST_PREPOLISH.out.report, ch_checkm2_prepolish_flye)
 
         // short-read polishing — only for flye_path samples that actually have
         // short reads. join(remainder:true) + branch + mix so that samples
@@ -502,8 +582,9 @@ workflow {
             BUSCO_POSTPOLISH(ch_draft_flye_final)
         }
 
-        CHECKM2_POSTPOLISH(ch_draft_flye_final)
-        ch_multiqc_files = ch_multiqc_files.mix(QUAST_POSTPOLISH.out.report, CHECKM2_POSTPOLISH.out.report)
+        RUN_CHECKM2_POSTPOLISH(ch_draft_flye_final)
+        def ch_checkm2_postpolish_flye = RUN_CHECKM2_POSTPOLISH.out.report
+        ch_multiqc_files = ch_multiqc_files.mix(QUAST_POSTPOLISH.out.report, ch_checkm2_postpolish_flye)
 
         // Reorientação de contigs circulares (dnaapler) -- depois do QC
         // pós-polish de propósito: reorientação não muda conteúdo da
@@ -530,8 +611,9 @@ workflow {
         }
 
         // CheckM2 roda sempre, chamada única (sem antes/depois), como o QUAST único
-        CHECKM2(ch_draft_uni)
-        ch_multiqc_files = ch_multiqc_files.mix(QUAST.out.report, CHECKM2.out.report)
+        RUN_CHECKM2(ch_draft_uni)
+        def ch_checkm2_uni = RUN_CHECKM2.out.report
+        ch_multiqc_files = ch_multiqc_files.mix(QUAST.out.report, ch_checkm2_uni)
 
         // Mesma reorientação de contigs circulares da rota Flye acima, mas
         // lendo a circularidade direto do header do próprio FASTA do
@@ -600,8 +682,8 @@ workflow {
         // "no comparison" for those samples instead of a fake delta.
         def ch_quast_pre_denovo   = QUAST_PREPOLISH.out.report.mix(QUAST.out.report)
         def ch_quast_post_denovo  = QUAST_POSTPOLISH.out.report.mix(QUAST.out.report)
-        def ch_checkm2_pre_denovo  = CHECKM2_PREPOLISH.out.report.mix(CHECKM2.out.report)
-        def ch_checkm2_post_denovo = CHECKM2_POSTPOLISH.out.report.mix(CHECKM2.out.report)
+        def ch_checkm2_pre_denovo  = ch_checkm2_prepolish_flye.mix(ch_checkm2_uni)
+        def ch_checkm2_post_denovo = ch_checkm2_postpolish_flye.mix(ch_checkm2_uni)
 
         // BUSCO only exists at all when !params.reference (global toggle, not
         // per-sample) — when it doesn't run, feed [] so SAMPLE_SUMMARY's busco
@@ -678,8 +760,9 @@ workflow {
         // CheckM2 roda sempre (não é condicionado a --reference como o BUSCO —
         // modo reference sempre tem --reference, mas CheckM2 mede contaminação,
         // uma dimensão que o QUAST baseado em referência não cobre)
-        CHECKM2_PREPOLISH(ch_draft)
-        ch_multiqc_files = ch_multiqc_files.mix(QUAST_PREPOLISH.out.report, CHECKM2_PREPOLISH.out.report)
+        RUN_CHECKM2_PREPOLISH(ch_draft)
+        def ch_checkm2_pre_ref = RUN_CHECKM2_PREPOLISH.out.report
+        ch_multiqc_files = ch_multiqc_files.mix(QUAST_PREPOLISH.out.report, ch_checkm2_pre_ref)
 
         // short-read polishing — same join(remainder:true)+wrap+branch fix as
         // v0.9.1 in denovo mode: a plain inner join here silently dropped any
@@ -717,8 +800,9 @@ workflow {
         // correta nesse caso
         QUAST_POSTPOLISH(ch_draft, ch_reference)
 
-        CHECKM2_POSTPOLISH(ch_draft)
-        ch_multiqc_files = ch_multiqc_files.mix(QUAST_POSTPOLISH.out.report, CHECKM2_POSTPOLISH.out.report)
+        RUN_CHECKM2_POSTPOLISH(ch_draft)
+        def ch_checkm2_post_ref = RUN_CHECKM2_POSTPOLISH.out.report
+        ch_multiqc_files = ch_multiqc_files.mix(QUAST_POSTPOLISH.out.report, ch_checkm2_post_ref)
 
         // ── annotation (final assembly) ───────────────────────────────────────
         BAKTA(ch_draft)
@@ -763,8 +847,8 @@ workflow {
         def ch_summary_input_ref = ch_summary_meta_ref
             .join(QUAST_PREPOLISH.out.report)
             .join(QUAST_POSTPOLISH.out.report)
-            .join(CHECKM2_PREPOLISH.out.report,  remainder: true)
-            .join(CHECKM2_POSTPOLISH.out.report, remainder: true)
+            .join(ch_checkm2_pre_ref,  remainder: true)
+            .join(ch_checkm2_post_ref, remainder: true)
             .join(ch_gtdbtk_out,         remainder: true)
             .join(ch_bakta_out,          remainder: true)
             .join(ch_organism_ref,       remainder: true)

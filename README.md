@@ -429,6 +429,8 @@ sample03,,data/A03/r1.fastq.gz,data/A03/r2.fastq.gz,
 | `--downsample` | `0` | Legacy: max reads for assembly via `seqkit head` (fixed count, not coverage-aware; `0` = no limit) |
 | `--gtdbtk_batch` | `false` | Classify GTDB-Tk in batches instead of one call per sample — pays the ~94GB database load cost once per batch instead of once per sample (biggest performance lever in the pipeline; see [Database maintenance](#database-maintenance)) |
 | `--gtdbtk_batch_size` | `20` | Samples per GTDB-Tk batch, only with `--gtdbtk_batch` |
+| `--checkm2_batch` | `false` | Run CheckM2 in batches instead of one call per sample — same idea as `--gtdbtk_batch`, smaller absolute gain (CheckM2's DIAMOND database is ~2.9GB vs GTDB-Tk's ~94GB) |
+| `--checkm2_batch_size` | `20` | Samples per CheckM2 batch, only with `--checkm2_batch` |
 | `--check_db_updates` | `false` | Report local vs. latest remote version of each database and exit. Read-only, never downloads anything |
 | `--update_db` | `false` | Force-update out-of-date databases and exit (does not run the pipeline). Never run automatically inside a batch job — GTDB-Tk is not auto-updated by design |
 | `--outdir` | `results` | Output directory |
@@ -783,7 +785,7 @@ bacflow/
     ├── nextpolish.nf
     ├── quast.nf           # QUAST + QUAST_PREPOLISH + QUAST_POSTPOLISH
     ├── busco.nf           # BUSCO + BUSCO_PREPOLISH + BUSCO_POSTPOLISH
-    ├── checkm2.nf          # CHECKM2 + CHECKM2_PREPOLISH + CHECKM2_POSTPOLISH
+    ├── checkm2.nf          # CHECKM2 + CHECKM2_PREPOLISH + CHECKM2_POSTPOLISH (per-sample) + CHECKM2_BATCH/SPLIT_CHECKM2 (--checkm2_batch)
     ├── dnaapler.nf         # DNAAPLER_FLYE + DNAAPLER_UNICYCLER (circular contig reorientation)
     ├── bakta.nf            # BAKTA
     ├── gtdbtk.nf           # GTDBTK (per-sample) + GTDBTK_BATCH/SPLIT_GTDBTK (--gtdbtk_batch)
