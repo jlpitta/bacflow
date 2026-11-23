@@ -6,8 +6,9 @@
 // Thu 02 Jul 2026 12:20 -03 (Montagem short-read-only via Unicycler; remoção do modo híbrido Unicycler; fix de amostras derrubadas silenciosamente no polishing)
 nextflow.enable.dsl = 2
 
-include { NANOFILT          } from './modules/local/nanofilt'
+include { CHOPPER           } from './modules/local/chopper'
 include { SEQKIT_DOWNSAMPLE } from './modules/local/seqkit_downsample'
+include { RASUSA            } from './modules/local/rasusa'
 include { FASTP             } from './modules/local/fastp'
 include { FASTQC_RAW; FASTQC_TRIMMED } from './modules/local/fastqc'
 include { NANOSTAT_RAW; NANOSTAT_TRIMMED } from './modules/local/nanostat'
@@ -25,7 +26,7 @@ include { MULTIQC } from './modules/local/multiqc'
 include { SAMPLE_SUMMARY; DASHBOARD } from './modules/local/dashboard'
 include { DNAAPLER_FLYE; DNAAPLER_UNICYCLER } from './modules/local/dnaapler'
 include { BAKTA } from './modules/local/bakta'
-include { GTDBTK } from './modules/local/gtdbtk'
+include { GTDBTK; GTDBTK_BATCH; SPLIT_GTDBTK } from './modules/local/gtdbtk'
 include { MATCH_ORGANISM; AMRFINDER_PREPOLISH; AMRFINDER_POSTPOLISH } from './modules/local/amrfinder'
 include { ABRICATE } from './modules/local/abricate'
 
@@ -145,9 +146,23 @@ def help_message() {
       --nextpolish_rounds N   NextPolish rounds, 1-4 [default: 1] (only with --polisher nextpolish)
 
     Filtering:
-      --min_quality N         NanoFilt minimum Q-score [default: 10]
-      --min_length N          NanoFilt minimum read length bp [default: 500]
-      --downsample N          Max reads after filtering; 0 = no limit [default: 0]
+      --min_quality N         chopper minimum Q-score [default: 10]
+      --min_length N          chopper minimum read length bp [default: 500]
+      --target_coverage N     rasusa target coverage (e.g. 100); takes priority over --downsample [default: 0 = disabled]
+      --downsample N          Legacy: max reads after filtering via seqkit head (fixed count, not coverage-aware); 0 = no limit [default: 0]
+
+    Taxonomy performance:
+      --gtdbtk_batch          Classify GTDB-Tk in batches instead of one call per sample (pays the ~94GB database
+                               load cost once per batch instead of once per sample) [default: false]
+      --gtdbtk_batch_size N   Samples per GTDB-Tk batch, only with --gtdbtk_batch [default: 20]
+
+    Database maintenance:
+      --check_db_updates      Report local vs. latest remote version of each database (CheckM2/Bakta/GTDB-Tk/
+                               AMRFinderPlus) and exit. Read-only, never downloads anything -- safe to run as the
+                               first line of every PBS/batch job for reproducibility logging.
+      --update_db             Force-update databases that are out of date and exit (does not run the pipeline).
+                               Never run this automatically inside a batch job -- it's a deliberate manual step.
+                               GTDB-Tk is NOT auto-updated (see scripts/update_db.sh for why).
 
     Resources:
       --t N                   Total CPUs [default: 8]
@@ -158,6 +173,40 @@ def help_message() {
       -profile conda          Use conda
       -profile micromamba     Use micromamba
     """.stripIndent()
+}
+
+// ─── GTDB-Tk: por-amostra ou em lotes (--gtdbtk_batch) ───────────────────────
+// Sub-workflow reusado pelos dois pontos de chamada (denovo e reference) --
+// evita duplicar a lógica de buffer/split nos dois lugares. Com
+// --gtdbtk_batch desligado (default), comportamento idêntico a antes
+// (GTDBTK por amostra); ligado, agrupa em lotes de --gtdbtk_batch_size
+// (default 20) via .buffer(size:, remainder:true) -- remainder:true é
+// obrigatório: sem ele o buffer() descarta o último lote incompleto sem
+// avisar (ex: 50 amostras / tamanho 20 perderiam as últimas 10). .collate()
+// faria esse agrupamento em teoria, mas falha em runtime neste ambiente
+// quando o canal emite tuplas (testado isoladamente -- MissingMethodException,
+// Nextflow 26.04.6) -- buffer() é o operador que de fato funciona aqui.
+workflow RUN_GTDBTK {
+    take:
+    ch_assemblies   // tuple(sample, path)
+
+    main:
+    def ch_out
+    if (params.gtdbtk_batch) {
+        def ch_batched = ch_assemblies
+            .buffer(size: (params.gtdbtk_batch_size as int), remainder: true)
+            .map { batch -> tuple(batch.collect { it[0] }, batch.collect { it[1] }) }
+        GTDBTK_BATCH(ch_batched)
+        SPLIT_GTDBTK(GTDBTK_BATCH.out.report)
+        ch_out = SPLIT_GTDBTK.out.split
+            .flatMap { samples, dir -> samples.collect { s -> tuple(s, file("${dir}/${s}_gtdbtk")) } }
+    } else {
+        GTDBTK(ch_assemblies)
+        ch_out = GTDBTK.out.report
+    }
+
+    emit:
+    report = ch_out
 }
 
 // ─── parse samplesheet ───────────────────────────────────────────────────────
@@ -195,6 +244,27 @@ workflow {
     log.info bacflow_banner()
 
     if (params.help) { help_message(); exit 0 }
+
+    // ── verificação/atualização de versão das bases ──────────────────────────
+    // Desenhado em 09/11/2026 (motivação: release do banco AMRFinderPlus
+    // 2026-10-29.1 passou batido). Curto-circuito igual ao --help acima: sai
+    // antes de montar qualquer canal, nunca entra no meio de uma run.
+    // --check_db_updates é só relatório (nunca baixa nada) -- uso recomendado
+    // em produção: primeira linha de todo .pbs, sempre, sem risco. --update_db
+    // dispara atualização de verdade e NUNCA deve rodar automático dentro de
+    // um job em lote -- passo manual deliberado, rodado no head node antes de
+    // submeter a run real (ver scripts/check_db_updates.sh e
+    // scripts/update_db.sh para o porquê de cada banco ser tratado diferente).
+    if (params.check_db_updates) {
+        def proc = ['bash', "${projectDir}/scripts/check_db_updates.sh", '--db_root', params.db_root].execute()
+        proc.waitForProcessOutput(System.out, System.err)
+        exit proc.exitValue()
+    }
+    if (params.update_db) {
+        def proc = ['bash', "${projectDir}/scripts/update_db.sh", '--db_root', params.db_root].execute()
+        proc.waitForProcessOutput(System.out, System.err)
+        exit proc.exitValue()
+    }
 
     def max_cpus = Runtime.runtime.availableProcessors()
     if ((params.t as int) > max_cpus) {
@@ -261,8 +331,11 @@ workflow {
                            .filter  { s, r1, r2 -> r1 != null }
 
     // ── long-read QC (flye_path only) ────────────────────────────────────────
-    NANOFILT(ch_lr)
-    def ch_lr_filtered = NANOFILT.out.reads
+    // chopper no lugar do NanoFilt (avaliação de 12/11/2026): sucessor oficial
+    // do mesmo autor, NanoFilt não recebe mais atualizações -- mesma semântica
+    // de filtro (-q/-l), ver modules/local/chopper.nf.
+    CHOPPER(ch_lr)
+    def ch_lr_filtered = CHOPPER.out.reads
 
     // raw-vs-trimmed long-read QC, captured before downsampling (downsample is a
     // sampling reduction, not a quality change — not part of this comparison)
@@ -270,7 +343,15 @@ workflow {
     NANOSTAT_TRIMMED(ch_lr_filtered)
     NANOCOMP(ch_lr.join(ch_lr_filtered))
 
-    if (params.downsample > 0) {
+    // rasusa (cobertura-alvo) tem prioridade sobre --downsample (contagem fixa
+    // de reads) quando os dois são passados -- avaliação de 12/11/2026: seqkit
+    // head pega as N PRIMEIRAS reads (não é amostra aleatória em Nanopore) e
+    // não garante nenhuma cobertura real. --downsample continua disponível
+    // como modo legado/mais simples. Ver modules/local/rasusa.nf.
+    if ((params.target_coverage as int) > 0) {
+        RASUSA(ch_lr_filtered.join(ch_gsize))
+        ch_lr_filtered = RASUSA.out.reads
+    } else if ((params.downsample as int) > 0) {
         SEQKIT_DOWNSAMPLE(ch_lr_filtered)
         ch_lr_filtered = SEQKIT_DOWNSAMPLE.out.reads
     }
@@ -470,8 +551,8 @@ workflow {
         BAKTA(ch_draft_annot)
         ch_bakta_out = ch_bakta_out.mix(BAKTA.out.report)
 
-        GTDBTK(ch_draft_annot)
-        ch_gtdbtk_out = ch_gtdbtk_out.mix(GTDBTK.out.report)
+        RUN_GTDBTK(ch_draft_annot)
+        ch_gtdbtk_out = ch_gtdbtk_out.mix(RUN_GTDBTK.out.report)
 
         ABRICATE(ch_draft_annot)
         ch_abricate_out = ch_abricate_out.mix(ABRICATE.out.report)
@@ -643,8 +724,8 @@ workflow {
         BAKTA(ch_draft)
         ch_bakta_out = ch_bakta_out.mix(BAKTA.out.report)
 
-        GTDBTK(ch_draft)
-        ch_gtdbtk_out = ch_gtdbtk_out.mix(GTDBTK.out.report)
+        RUN_GTDBTK(ch_draft)
+        ch_gtdbtk_out = ch_gtdbtk_out.mix(RUN_GTDBTK.out.report)
 
         ABRICATE(ch_draft)
         ch_abricate_out = ch_abricate_out.mix(ABRICATE.out.report)

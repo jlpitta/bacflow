@@ -19,7 +19,7 @@ BANNER
 echo "Instalador de ambientes"
 echo ""
 
-TOTAL_STEPS=7
+TOTAL_STEPS=8
 CURRENT_STEP=0
 CURRENT_STEP_NAME=""
 STEP_START_TS=0
@@ -101,6 +101,13 @@ step_start "Instalando bacflow-tools"
 create_or_update_env "bacflow-tools" "${SCRIPT_DIR}/envs/tools.yaml"
 step_end
 
+# Env isolado: o build do chopper no bioconda exige libzlib>=1.3.2, que
+# conflita com bwa/flye/quast (presos em zlib 1.2.x) dentro de bacflow-tools
+# -- mesmo motivo que já isolou medaka/checkm2 neste projeto.
+step_start "Instalando bacflow-chopper"
+create_or_update_env "bacflow-chopper" "${SCRIPT_DIR}/envs/chopper.yaml"
+step_end
+
 step_start "Instalando bacflow-medaka"
 create_or_update_env "bacflow-medaka" "${SCRIPT_DIR}/envs/medaka.yaml"
 step_end
@@ -168,6 +175,10 @@ echo "em background — a instalação dos ambientes terminou, mas o pipeline s�
 echo "roda de fato quando db_status/checkm2.done e db_status/bakta.done existirem"
 echo "(o bacflow.nf verifica isso antes de começar e avisa com uma mensagem clara"
 echo "se algum ainda estiver faltando, em vez de quebrar no meio de um processo)."
+echo ""
+echo "Depois que os downloads terminarem, valide tudo de uma vez (envs + ferramentas +"
+echo "bases -- sugestão de Túlio Campos, 09/11/2026) com:"
+echo "  bash ${SCRIPT_DIR}/scripts/sanity_check.sh"
 echo ""
 echo "Pronto. Execute o pipeline com:"
 echo "  nextflow run ${SCRIPT_DIR}/bacflow.nf --help"

@@ -1,0 +1,7 @@
+name: bacflow-chopper
+channels:
+  - bioconda
+  - conda-forge
+  - defaults
+dependencies:
+  - chopper=0.15.0
