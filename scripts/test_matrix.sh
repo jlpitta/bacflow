@@ -20,12 +20,41 @@ cd "$REPO_DIR"
 THREADS="${THREADS:-32}"
 STOP_ON_FAIL=0
 STUB_RUN=0
-for arg in "$@"; do
-  case "$arg" in
+# --db_root: onde estão as 4 bases (checkm2_db, bakta_db, gtdbtk_db,
+# amrfinder_db). Sem isso o nextflow.config cai no default ${projectDir}/dbs,
+# e se as bases estiverem em outro lugar (ex.: /dados/joao/bacflow_dbs na
+# bioinfo3) BAKTA/GTDB-Tk/CheckM2/AMRFinder falham todos -- e, como têm
+# errorStrategy 'ignore', o nextflow sai com exit 0 e a suíte dava PASS
+# falso (incidente de 23/11/2026: 20/20 "PASS" sem nenhuma base encontrada).
+DB_ROOT="${DB_ROOT:-${REPO_DIR}/dbs}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     --stop-on-fail) STOP_ON_FAIL=1 ;;
     --stub) STUB_RUN=1 ;;
+    --db_root=*) DB_ROOT="${1#--db_root=}" ;;
+    --db_root) shift; DB_ROOT="${1:?--db_root precisa de um caminho}" ;;
+    *) echo "argumento desconhecido: $1" >&2; exit 2 ;;
   esac
+  shift
 done
+DB_ROOT="$(cd "$DB_ROOT" 2>/dev/null && pwd || echo "$DB_ROOT")"
+
+# Pré-checagem das bases (só em execução real; stub-run não usa as bases).
+# Mesmos caminhos derivados que o nextflow.config usa a partir de db_root.
+if [[ $STUB_RUN -eq 0 ]]; then
+  missing=()
+  for p in "checkm2_db/CheckM2_database/uniref100.KO.1.dmnd" "bakta_db/db" \
+           "gtdbtk_db/release232" "amrfinder_db/latest"; do
+    [[ -e "$DB_ROOT/$p" ]] || missing+=("$DB_ROOT/$p")
+  done
+  if [[ ${#missing[@]} -gt 0 ]]; then
+    echo "ERRO: bases não encontradas em --db_root=$DB_ROOT:" >&2
+    printf '  %s\n' "${missing[@]}" >&2
+    echo "Passe --db_root /caminho/das/bases (ou DB_ROOT=...)." >&2
+    exit 2
+  fi
+fi
+echo "db_root: $DB_ROOT"
 
 LOG_DIR="test_matrix_logs"
 mkdir -p "$LOG_DIR"
@@ -93,7 +122,7 @@ declare -A TEST_DESC=(
 build_args() {
   local id="$1"
   local -n out=$2
-  out=(--t "$THREADS")
+  out=(--t "$THREADS" --db_root "$DB_ROOT")
   case "$id" in
     D1)  out+=(--long_reads "$LONG" --short_reads_1 "$SR1" --short_reads_2 "$SR2" --genome_size "$GSIZE" --sample_name sa_d1 --reference "$REF") ;;
     D2)  out+=(--long_reads "$LONG" --short_reads_1 "$SR1" --short_reads_2 "$SR2" --genome_size "$GSIZE" --sample_name sa_d2 --reference "$REF" --use_racon) ;;
@@ -173,6 +202,27 @@ for id in "${TEST_IDS[@]}"; do
     status="PASS"
   fi
 
+  # Exit 0 não basta: processos com errorStrategy 'ignore' (BAKTA, GTDB-Tk,
+  # CheckM2, AMRFinder, ...) podem falhar sem derrubar o nextflow. No dataset
+  # de teste tudo deveria rodar, então qualquer tarefa cuja ÚLTIMA tentativa
+  # terminou FAILED vira FAIL do cenário. Tarefas que falharam e depois
+  # completaram num retry (errorStrategy 'retry') não contam.
+  ignored_failed=""
+  trace="$outdir/pipeline_info/execution_trace.txt"
+  if [[ $STUB_RUN -eq 0 && "$status" == "PASS" && -s "$trace" ]]; then
+    ignored_failed=$(awk -F'\t' '
+      NR==1 { for (i=1;i<=NF;i++) h[$i]=i; next }
+      { last[$h["name"]] = $h["status"] }
+      END { for (n in last) if (last[n]=="FAILED") print n }' "$trace" | sort | paste -sd';' -)
+    if [[ -n "$ignored_failed" ]]; then
+      status="FAIL"
+      err_line="${extra:+[extra: $extra] }tarefas falharam (ignoradas pelo nextflow): $(echo "$ignored_failed" | tr '|' '¦' | cut -c1-300)"
+    fi
+  elif [[ $STUB_RUN -eq 0 && "$status" == "PASS" ]]; then
+    status="FAIL"
+    err_line="${extra:+[extra: $extra] }execution_trace.txt ausente -- não dá pra verificar tarefas ignoradas"
+  fi
+
   # O1's real invariant is "the pipeline doesn't crash when AMRFinder has no
   # organism match" -- it does NOT control what AMRFinderPlus's curated
   # organism list contains, and that list grows over time (confirmed
@@ -181,9 +231,14 @@ for id in "${TEST_IDS[@]}"; do
   # made this test flake on every unrelated db update instead of only on an
   # actual pipeline crash -- downgraded to an informational note; status
   # stays whatever the exit code already determined above.
+  # Só chega aqui com PASS se nenhuma tarefa (inclusive AMRFinder) falhou --
+  # antes, organism.txt vazio por AMRFinder sem base era lido como "fallback
+  # confirmed" (falso positivo de 23/11/2026).
   if [[ "$id" == "O1" && "$status" == "PASS" ]]; then
     org_file="$outdir/sa_o1/taxonomy/amrfinder_organism/organism.txt"
-    if [[ -s "$org_file" ]]; then
+    # MATCH_ORGANISM escreve só um \n quando não há match -- -s sozinho
+    # tratava isso como match ("matched vazio"). Exige conteúdo não-branco.
+    if [[ -n "$(tr -d '[:space:]' < "$org_file" 2>/dev/null)" ]]; then
       err_line="note: organism.txt matched '$(tr -d '\n' < "$org_file")' -- AMRFinder db now recognizes this organism, fallback path not exercised this run (not a bug)"
     else
       err_line="fallback confirmed: organism.txt empty as expected"
