@@ -59,7 +59,7 @@ process GTDBTK_BATCH {
 
     script:
     def links = [samples, assemblies].transpose()
-        .collect { s, a -> "ln -sf ${a} genome_dir/${s}.fasta" }
+        .collect { s, a -> "ln -sf \"\$(readlink -f ${a})\" genome_dir/${s}.fasta" }
         .join('\n    ')
     """
     mkdir -p genome_dir

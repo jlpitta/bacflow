@@ -116,7 +116,7 @@ process CHECKM2_BATCH {
 
     script:
     def links = [samples, assemblies].transpose()
-        .collect { s, a -> "ln -sf ${a} genome_dir/${s}.fasta" }
+        .collect { s, a -> "ln -sf \"\$(readlink -f ${a})\" genome_dir/${s}.fasta" }
         .join('\n    ')
     // see CHECKM2 above for why this checks exit code against the real output
     """
