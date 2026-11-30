@@ -152,11 +152,13 @@ def help_message() {
       --downsample N          Legacy: max reads after filtering via seqkit head (fixed count, not coverage-aware); 0 = no limit [default: 0]
 
     Taxonomy performance:
-      --gtdbtk_batch          Classify GTDB-Tk in batches instead of one call per sample (pays the ~94GB database
-                               load cost once per batch instead of once per sample) [default: false]
+      --gtdbtk_batch BOOL     Classify GTDB-Tk in batches instead of one call per sample (pays the ~94GB database
+                               load cost once per batch instead of once per sample); use --gtdbtk_batch false
+                               for one call per sample [default: true]
       --gtdbtk_batch_size N   Samples per GTDB-Tk batch, only with --gtdbtk_batch [default: 20]
-      --checkm2_batch         Run CheckM2 in batches instead of one call per sample (same idea as --gtdbtk_batch;
-                               smaller absolute gain -- CheckM2's DB is ~2.9GB vs GTDB-Tk's ~94GB) [default: false]
+      --checkm2_batch BOOL    Run CheckM2 in batches instead of one call per sample (same idea as --gtdbtk_batch;
+                               smaller absolute gain -- CheckM2's DB is ~2.9GB vs GTDB-Tk's ~94GB); use
+                               --checkm2_batch false for one call per sample [default: true]
       --checkm2_batch_size N  Samples per CheckM2 batch, only with --checkm2_batch [default: 20]
 
     Database maintenance:
@@ -176,6 +178,22 @@ def help_message() {
       -profile conda          Use conda
       -profile micromamba     Use micromamba
     """.stripIndent()
+}
+
+// ─── parâmetros booleanos vindos da linha de comando ───────────────────────
+// Nextflow 26.04: `--x false` chega como a STRING "false" (não Boolean), e
+// string não-vazia é verdadeira no Groovy -- testado isoladamente em
+// 30/11/2026. Não importava enquanto os flags de lote eram default false
+// (só se passava o flag pra ligar); com lote como padrão, desligar via
+// `--gtdbtk_batch false` precisa funcionar. Aceita true/false/yes/no/1/0;
+// qualquer outro valor é erro explícito em vez de ligar em silêncio.
+def as_bool(name) {
+    def v = params[name]
+    if (v instanceof Boolean) return v
+    def t = v.toString().trim().toLowerCase()
+    if (t in ['true', 'yes', '1']) return true
+    if (t in ['false', 'no', '0']) return false
+    error "--${name}: valor inválido '${v}' (use true ou false)"
 }
 
 // ─── lotes determinísticos (GTDB-Tk/CheckM2 em modo batch) ───────────────────
@@ -233,9 +251,9 @@ def deterministic_batches(ch, size, pool) {
 
 // ─── GTDB-Tk: por-amostra ou em lotes (--gtdbtk_batch) ───────────────────────
 // Sub-workflow reusado pelos dois pontos de chamada (denovo e reference) --
-// evita duplicar a lógica de buffer/split nos dois lugares. Com
-// --gtdbtk_batch desligado (default), comportamento idêntico a antes
-// (GTDBTK por amostra); ligado, agrupa em lotes de --gtdbtk_batch_size
+// evita duplicar a lógica de lote/split nos dois lugares. Com
+// --gtdbtk_batch false, GTDBTK por amostra (comportamento antigo); ligado
+// (default desde 30/11/2026), agrupa em lotes de --gtdbtk_batch_size
 // (default 20) via deterministic_batches() (definido logo acima).
 workflow RUN_GTDBTK {
     take:
@@ -243,7 +261,7 @@ workflow RUN_GTDBTK {
 
     main:
     def ch_out
-    if (params.gtdbtk_batch) {
+    if (as_bool('gtdbtk_batch')) {
         def ch_batched = deterministic_batches(ch_assemblies, params.gtdbtk_batch_size as int, 'all')
         GTDBTK_BATCH(ch_batched)
         SPLIT_GTDBTK(GTDBTK_BATCH.out.report)
@@ -271,7 +289,7 @@ workflow RUN_CHECKM2 {
 
     main:
     def ch_out
-    if (params.checkm2_batch) {
+    if (as_bool('checkm2_batch')) {
         def ch_batched = deterministic_batches(ch_assemblies, params.checkm2_batch_size as int, 'short')
         CHECKM2_BATCH(ch_batched)
         SPLIT_CHECKM2(CHECKM2_BATCH.out.report, 'checkm2')
@@ -292,7 +310,7 @@ workflow RUN_CHECKM2_PREPOLISH {
 
     main:
     def ch_out
-    if (params.checkm2_batch) {
+    if (as_bool('checkm2_batch')) {
         def ch_batched = deterministic_batches(ch_assemblies, params.checkm2_batch_size as int, 'long')
         CHECKM2_BATCH(ch_batched)
         SPLIT_CHECKM2(CHECKM2_BATCH.out.report, 'checkm2_prepolish')
@@ -313,7 +331,7 @@ workflow RUN_CHECKM2_POSTPOLISH {
 
     main:
     def ch_out
-    if (params.checkm2_batch) {
+    if (as_bool('checkm2_batch')) {
         def ch_batched = deterministic_batches(ch_assemblies, params.checkm2_batch_size as int, 'long')
         CHECKM2_BATCH(ch_batched)
         SPLIT_CHECKM2(CHECKM2_BATCH.out.report, 'checkm2_postpolish')

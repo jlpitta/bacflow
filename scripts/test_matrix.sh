@@ -148,20 +148,24 @@ build_args() {
   esac
 }
 
-# Combinações extras dos flags --gtdbtk_batch/--checkm2_batch sobre um
-# subconjunto representativo, além da matriz padrão (que roda sem nenhum
-# deles -- comportamento legado). D8/S2 isolam --checkm2_batch sozinho
-# (D8 é lote-de-1, S2 tem amostras reais múltiplas via samplesheet --
-# exercita o agrupamento de verdade); D1/D9/S1 isolam --gtdbtk_batch
-# (já cobertos antes); S3 combina os dois batches de uma vez.
+# Desde 30/11/2026 o modo em lote (GTDB-Tk e CheckM2) é o PADRÃO, então a
+# matriz sem flags extras já exercita os lotes. Os extras abaixo garantem que
+# o modo por amostra (legado, --X_batch false) continua coberto, e que o
+# agrupamento real (lote de 2 com várias amostras no samplesheet) também:
+#   D1 -- denovo híbrido, os dois por amostra
+#   D8 -- short-only, CheckM2 por amostra (GTDB-Tk em lote de 1)
+#   D9 -- short-only, GTDB-Tk por amostra (CheckM2 em lote de 1)
+#   S1 -- samplesheet: GTDB-Tk por amostra + CheckM2 em lotes de 2
+#   S2 -- samplesheet: CheckM2 por amostra + GTDB-Tk em lotes de 2
+#   S3 -- samplesheet modo reference, os dois por amostra
 declare -A EXTRA_FLAGS=(
-  [D1]="--gtdbtk_batch --gtdbtk_batch_size 1"
+  [D1]="--gtdbtk_batch false --checkm2_batch false"
   [D5]="--target_coverage 100"
-  [D8]="--checkm2_batch --checkm2_batch_size 1"
-  [D9]="--gtdbtk_batch"
-  [S1]="--gtdbtk_batch --gtdbtk_batch_size 2 --target_coverage 50"
-  [S2]="--checkm2_batch --checkm2_batch_size 2"
-  [S3]="--gtdbtk_batch --checkm2_batch"
+  [D8]="--checkm2_batch false"
+  [D9]="--gtdbtk_batch false"
+  [S1]="--gtdbtk_batch false --checkm2_batch_size 2 --target_coverage 50"
+  [S2]="--checkm2_batch false --gtdbtk_batch_size 2"
+  [S3]="--gtdbtk_batch false --checkm2_batch false"
 )
 
 echo "| id | descricao | status | duracao(s) | succeeded | failed | erro |" > "$SUMMARY"
