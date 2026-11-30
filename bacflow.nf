@@ -178,17 +178,65 @@ def help_message() {
     """.stripIndent()
 }
 
+// ─── lotes determinísticos (GTDB-Tk/CheckM2 em modo batch) ───────────────────
+// 30/11/2026: antes os lotes eram montados com .buffer(size:, remainder:true)
+// na ordem de CHEGADA das amostras, que muda a cada execução -- a composição
+// de cada lote mudava, o hash da tarefa mudava e o -resume rerodava TODOS os
+// lotes de GTDB-Tk/CheckM2 (visto no passo 3, 27 amostras). Ordenar antes do
+// buffer resolveria o cache mas viraria barreira (nenhum lote começa antes da
+// amostra mais lenta) e uma amostra que caísse deslocaria todos os lotes
+// seguintes. Em vez disso o lote de cada amostra é fixado pela posição dela
+// no samplesheet (lote = posição / tamanho), dentro do "pool" de amostras que
+// de fato chega naquele ponto do pipeline:
+//   'long'  -- amostras com long_reads (rota Flye; modo reference é só isso)
+//   'short' -- amostras só com short reads (rota Unicycler)
+//   'all'   -- todas (GTDB-Tk roda nas duas rotas)
+// groupKey(lote, tamanho_esperado) faz o groupTuple soltar cada lote assim
+// que as amostras DELE chegam (mantém o paralelismo do buffer); se uma amostra
+// falha antes (errorStrategy 'ignore'), só o lote dela fica incompleto e sai
+// no fim via remainder:true (OBRIGATÓRIO -- sem ele o groupTuple descarta o
+// grupo incompleto sem avisar). Dentro do lote a ordem também é fixada pela
+// posição, senão a lista de amostras/arquivos mudaria de ordem e o hash junto.
+// Testado isoladamente em Nextflow 26.04.6 (chegada embaralhada + amostra
+// faltando) antes de entrar aqui.
+def batch_order(pool) {
+    def rows
+    if (params.samplesheet) {
+        rows = file(params.samplesheet).splitCsv(header: true)
+            .collect { row -> [row.sample, row.long_reads ? true : false] }
+    } else {
+        rows = [[params.sample_name, params.long_reads ? true : false]]
+    }
+    return rows
+        .findAll { r -> pool == 'all' || (pool == 'long' ? r[1] : !r[1]) }
+        .collect { r -> r[0] }
+}
+
+def deterministic_batches(ch, size, pool) {
+    def order = batch_order(pool)
+    def idx = [:]
+    order.eachWithIndex { s, i -> idx[s] = i }
+    def n = order.size()
+    return ch
+        .map { s, f ->
+            if (!idx.containsKey(s)) error "deterministic_batches: amostra '${s}' não está no plano de lotes (pool '${pool}')"
+            def i = idx[s]
+            def b = i.intdiv(size)
+            tuple(groupKey(b, Math.min(size, n - b * size)), i, s, f)
+        }
+        .groupTuple(remainder: true)
+        .map { k, is, ss, fs ->
+            def t = [is, ss, fs].transpose().sort { e -> e[0] }
+            tuple(t.collect { e -> e[1] }, t.collect { e -> e[2] })
+        }
+}
+
 // ─── GTDB-Tk: por-amostra ou em lotes (--gtdbtk_batch) ───────────────────────
 // Sub-workflow reusado pelos dois pontos de chamada (denovo e reference) --
 // evita duplicar a lógica de buffer/split nos dois lugares. Com
 // --gtdbtk_batch desligado (default), comportamento idêntico a antes
 // (GTDBTK por amostra); ligado, agrupa em lotes de --gtdbtk_batch_size
-// (default 20) via .buffer(size:, remainder:true) -- remainder:true é
-// obrigatório: sem ele o buffer() descarta o último lote incompleto sem
-// avisar (ex: 50 amostras / tamanho 20 perderiam as últimas 10). .collate()
-// faria esse agrupamento em teoria, mas falha em runtime neste ambiente
-// quando o canal emite tuplas (testado isoladamente -- MissingMethodException,
-// Nextflow 26.04.6) -- buffer() é o operador que de fato funciona aqui.
+// (default 20) via deterministic_batches() (definido logo acima).
 workflow RUN_GTDBTK {
     take:
     ch_assemblies   // tuple(sample, path)
@@ -196,9 +244,7 @@ workflow RUN_GTDBTK {
     main:
     def ch_out
     if (params.gtdbtk_batch) {
-        def ch_batched = ch_assemblies
-            .buffer(size: (params.gtdbtk_batch_size as int), remainder: true)
-            .map { batch -> tuple(batch.collect { it[0] }, batch.collect { it[1] }) }
+        def ch_batched = deterministic_batches(ch_assemblies, params.gtdbtk_batch_size as int, 'all')
         GTDBTK_BATCH(ch_batched)
         SPLIT_GTDBTK(GTDBTK_BATCH.out.report)
         ch_out = SPLIT_GTDBTK.out.split
@@ -226,9 +272,7 @@ workflow RUN_CHECKM2 {
     main:
     def ch_out
     if (params.checkm2_batch) {
-        def ch_batched = ch_assemblies
-            .buffer(size: (params.checkm2_batch_size as int), remainder: true)
-            .map { batch -> tuple(batch.collect { it[0] }, batch.collect { it[1] }) }
+        def ch_batched = deterministic_batches(ch_assemblies, params.checkm2_batch_size as int, 'short')
         CHECKM2_BATCH(ch_batched)
         SPLIT_CHECKM2(CHECKM2_BATCH.out.report)
         ch_out = SPLIT_CHECKM2.out.split
@@ -249,9 +293,7 @@ workflow RUN_CHECKM2_PREPOLISH {
     main:
     def ch_out
     if (params.checkm2_batch) {
-        def ch_batched = ch_assemblies
-            .buffer(size: (params.checkm2_batch_size as int), remainder: true)
-            .map { batch -> tuple(batch.collect { it[0] }, batch.collect { it[1] }) }
+        def ch_batched = deterministic_batches(ch_assemblies, params.checkm2_batch_size as int, 'long')
         CHECKM2_BATCH(ch_batched)
         SPLIT_CHECKM2(CHECKM2_BATCH.out.report)
         ch_out = SPLIT_CHECKM2.out.split
@@ -272,9 +314,7 @@ workflow RUN_CHECKM2_POSTPOLISH {
     main:
     def ch_out
     if (params.checkm2_batch) {
-        def ch_batched = ch_assemblies
-            .buffer(size: (params.checkm2_batch_size as int), remainder: true)
-            .map { batch -> tuple(batch.collect { it[0] }, batch.collect { it[1] }) }
+        def ch_batched = deterministic_batches(ch_assemblies, params.checkm2_batch_size as int, 'long')
         CHECKM2_BATCH(ch_batched)
         SPLIT_CHECKM2(CHECKM2_BATCH.out.report)
         ch_out = SPLIT_CHECKM2.out.split
