@@ -260,7 +260,7 @@ ls envs/ | grep bacflow-
 | `bacflow-medaka` | `envs/medaka.yaml` | medaka=1.11.3, setuptools=69.5.1 (**isolated** — TensorFlow/ONNX conflict with bioconda) |
 | `bacflow-checkm2` | `envs/checkm2.yaml` | checkm2=1.1.0 (**isolated** — real dependency conflict with `bacflow-tools`, discovered in practice) |
 | `bacflow-chopper` | `envs/chopper.yaml` | chopper=0.15.0 (**isolated** — its bioconda build requires `libzlib>=1.3.2`, which conflicts with bwa/flye/quast holding `bacflow-tools` on the 1.2.x zlib family) |
-| `bacflow-bakta` | `envs/bakta.yaml` | bakta=1.12.0 (installed cleanly on first try — no dependency conflict found) |
+| `bacflow-bakta` | `envs/bakta.yaml` | bakta=1.12.2 (>= 1.12.1 required: fixes a PILER-CR crash on some assemblies, bakta issue #433) |
 | `bacflow-gtdbtk` | `envs/gtdbtk.yaml` | gtdbtk=2.7.2 (installed cleanly on first try — no dependency conflict found) |
 | `bacflow-abricate` | `envs/abricate.yaml` | abricate=1.0.1 (isolated for consistency with the other single-tool environments above; ships its own bundled reference databases, incl. VFDB — no external download needed, just `abricate --setupdb`, run once by `install_envs.sh`) |
 
