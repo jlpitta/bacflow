@@ -187,6 +187,10 @@ def help_message() {
 // (só se passava o flag pra ligar); com lote como padrão, desligar via
 // `--gtdbtk_batch false` precisa funcionar. Aceita true/false/yes/no/1/0;
 // qualquer outro valor é erro explícito em vez de ligar em silêncio.
+// 30/11/2026: usado em TODOS os flags booleanos (help, check_db_updates,
+// update_db, use_racon, gtdbtk_batch, checkm2_batch) -- antes, por ex.,
+// `--update_db false` disparava a atualização das bases e `--use_racon false`
+// ligava o Racon.
 def as_bool(name) {
     def v = params[name]
     if (v instanceof Boolean) return v
@@ -380,7 +384,7 @@ workflow {
 
     log.info bacflow_banner()
 
-    if (params.help) { help_message(); exit 0 }
+    if (as_bool('help')) { help_message(); exit 0 }
 
     // ── verificação/atualização de versão das bases ──────────────────────────
     // Desenhado em 09/11/2026 (motivação: release do banco AMRFinderPlus
@@ -392,12 +396,12 @@ workflow {
     // um job em lote -- passo manual deliberado, rodado no head node antes de
     // submeter a run real (ver scripts/check_db_updates.sh e
     // scripts/update_db.sh para o porquê de cada banco ser tratado diferente).
-    if (params.check_db_updates) {
+    if (as_bool('check_db_updates')) {
         def proc = ['bash', "${projectDir}/scripts/check_db_updates.sh", '--db_root', params.db_root].execute()
         proc.waitForProcessOutput(System.out, System.err)
         exit proc.exitValue()
     }
-    if (params.update_db) {
+    if (as_bool('update_db')) {
         def proc = ['bash', "${projectDir}/scripts/update_db.sh", '--db_root', params.db_root].execute()
         proc.waitForProcessOutput(System.out, System.err)
         exit proc.exitValue()
@@ -561,7 +565,7 @@ workflow {
         FLYE(ch_flye_input, flye_mode)
         def ch_draft_flye = FLYE.out.assembly
 
-        if (params.use_racon) {
+        if (as_bool('use_racon')) {
             RACON(ch_lr_filtered.join(ch_draft_flye))
             ch_draft_flye = RACON.out.assembly
         }
