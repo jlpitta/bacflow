@@ -274,7 +274,7 @@ workflow RUN_CHECKM2 {
     if (params.checkm2_batch) {
         def ch_batched = deterministic_batches(ch_assemblies, params.checkm2_batch_size as int, 'short')
         CHECKM2_BATCH(ch_batched)
-        SPLIT_CHECKM2(CHECKM2_BATCH.out.report)
+        SPLIT_CHECKM2(CHECKM2_BATCH.out.report, 'checkm2')
         ch_out = SPLIT_CHECKM2.out.split
             .flatMap { samples, dir -> samples.collect { s -> tuple(s, file("${dir}/${s}_checkm2")) } }
     } else {
@@ -295,7 +295,7 @@ workflow RUN_CHECKM2_PREPOLISH {
     if (params.checkm2_batch) {
         def ch_batched = deterministic_batches(ch_assemblies, params.checkm2_batch_size as int, 'long')
         CHECKM2_BATCH(ch_batched)
-        SPLIT_CHECKM2(CHECKM2_BATCH.out.report)
+        SPLIT_CHECKM2(CHECKM2_BATCH.out.report, 'checkm2_prepolish')
         ch_out = SPLIT_CHECKM2.out.split
             .flatMap { samples, dir -> samples.collect { s -> tuple(s, file("${dir}/${s}_checkm2")) } }
     } else {
@@ -316,7 +316,7 @@ workflow RUN_CHECKM2_POSTPOLISH {
     if (params.checkm2_batch) {
         def ch_batched = deterministic_batches(ch_assemblies, params.checkm2_batch_size as int, 'long')
         CHECKM2_BATCH(ch_batched)
-        SPLIT_CHECKM2(CHECKM2_BATCH.out.report)
+        SPLIT_CHECKM2(CHECKM2_BATCH.out.report, 'checkm2_postpolish')
         ch_out = SPLIT_CHECKM2.out.split
             .flatMap { samples, dir -> samples.collect { s -> tuple(s, file("${dir}/${s}_checkm2")) } }
     } else {

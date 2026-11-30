@@ -427,9 +427,9 @@ sample03,,data/A03/r1.fastq.gz,data/A03/r2.fastq.gz,
 | `--min_length` | `500` | Minimum chopper read length (bp) |
 | `--target_coverage` | `0` | rasusa target coverage (e.g. `100`); takes priority over `--downsample` when both are set (`0` = disabled) |
 | `--downsample` | `0` | Legacy: max reads for assembly via `seqkit head` (fixed count, not coverage-aware; `0` = no limit) |
-| `--gtdbtk_batch` | `false` | Classify GTDB-Tk in batches instead of one call per sample — pays the ~94GB database load cost once per batch instead of once per sample (biggest performance lever in the pipeline; see [Database maintenance](#database-maintenance)) |
+| `--gtdbtk_batch` | `false` | Classify GTDB-Tk in batches instead of one call per sample — pays the ~94GB database load cost once per batch instead of once per sample (biggest performance lever in the pipeline; see [Database maintenance](#database-maintenance)). Batches are deterministic (fixed by samplesheet position, so `-resume` reuses them); each sample's summary is still published to `results/<sample>/taxonomy/gtdbtk/gtdbtk_output/`, same path as per-sample mode, and the full batch output (align/, classify/, logs) to `results/batches/gtdbtk/` |
 | `--gtdbtk_batch_size` | `20` | Samples per GTDB-Tk batch, only with `--gtdbtk_batch` |
-| `--checkm2_batch` | `false` | Run CheckM2 in batches instead of one call per sample — same idea as `--gtdbtk_batch`, smaller absolute gain (CheckM2's DIAMOND database is ~2.9GB vs GTDB-Tk's ~94GB) |
+| `--checkm2_batch` | `false` | Run CheckM2 in batches instead of one call per sample — same idea as `--gtdbtk_batch`, smaller absolute gain (CheckM2's DIAMOND database is ~2.9GB vs GTDB-Tk's ~94GB). Each sample's `quality_report.tsv` is still published to `results/<sample>/qc/checkm2*/checkm2_output/`, same paths as per-sample mode |
 | `--checkm2_batch_size` | `20` | Samples per CheckM2 batch, only with `--checkm2_batch` |
 | `--check_db_updates` | `false` | Report local vs. latest remote version of each database and exit. Read-only, never downloads anything |
 | `--update_db` | `false` | Force-update out-of-date databases and exit (does not run the pipeline). Never run automatically inside a batch job — GTDB-Tk is not auto-updated by design |

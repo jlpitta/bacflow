@@ -99,9 +99,8 @@ process CHECKM2_PREPOLISH {
 // CHECKM2_POSTPOLISH) via RUN_CHECKM2/RUN_CHECKM2_PREPOLISH/
 // RUN_CHECKM2_POSTPOLISH em bacflow.nf -- o comando é idêntico nos três
 // contextos, só o publishDir do caminho não-batch (por-amostra) difere.
-// Mesma limitação conhecida do GTDB-Tk batch: sem publishDir aqui -- o
-// resultado do lote não é publicado em results/<sample>/qc/checkm2*/ como o
-// caminho por-amostra já faz (ver SPLIT_CHECKM2 abaixo).
+// Sem publishDir aqui: o resultado vai para results/<sample>/qc/checkm2*/
+// (mesmo caminho do modo por amostra) pelo SPLIT_CHECKM2 abaixo.
 process CHECKM2_BATCH {
     tag { "lote de ${samples.size()} amostras" }
     errorStrategy 'ignore'
@@ -156,29 +155,45 @@ process CHECKM2_BATCH {
 // modules/local/gtdbtk.nf, adaptado: CheckM2 usa "Name" (coluna 1) como
 // chave em vez de "user_genome" do GTDB-Tk, e só tem um summary (sem
 // distinção bac120/ar53).
+// Publicação em results/ (30/11/2026): mesmo esquema do SPLIT_GTDBTK -- o
+// script monta publish/<amostra>/qc/<subdir>/checkm2_output/quality_report.tsv
+// (mesmo caminho dos processos por amostra) e o publishDir copia só esses
+// arquivos, tirando o prefixo publish/. subdir diz de qual dos 3 contextos
+// é o lote: checkm2 (Unicycler), checkm2_prepolish ou checkm2_postpolish.
 process SPLIT_CHECKM2 {
     tag { "lote de ${samples.size()} amostras" }
     errorStrategy 'ignore'
     label 'process_low'
     conda "${projectDir}/envs/bacflow-tools"
+    publishDir "${params.outdir}", mode: 'copy',
+        saveAs: { fn -> fn.startsWith('publish/') ? fn.substring('publish/'.length()) : null }
 
     input:
     tuple val(samples), path(checkm2_batch_output)
+    val(subdir)
 
     output:
     tuple val(samples), path("split_output"), emit: split
+    path("publish/**"), emit: published
 
     script:
     def sample_args = samples.join(' ')
     """
     split_checkm2_batch.py --batch-dir ${checkm2_batch_output} --samples ${sample_args} --out split_output
+    for s in ${sample_args}; do
+        mkdir -p "publish/\${s}/qc/${subdir}/checkm2_output"
+        cp "split_output/\${s}_checkm2/quality_report.tsv" "publish/\${s}/qc/${subdir}/checkm2_output/"
+    done
     """
 
     stub:
     def stub_sample_args = samples.join(' ')
     """
     mkdir -p split_output
-    for s in ${stub_sample_args}; do mkdir -p "split_output/\${s}_checkm2"; touch "split_output/\${s}_checkm2/quality_report.tsv"; done
+    for s in ${stub_sample_args}; do
+        mkdir -p "split_output/\${s}_checkm2" "publish/\${s}/qc/${subdir}/checkm2_output"
+        touch "split_output/\${s}_checkm2/quality_report.tsv" "publish/\${s}/qc/${subdir}/checkm2_output/quality_report.tsv"
+    done
     """
 }
 

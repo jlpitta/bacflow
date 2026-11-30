@@ -50,6 +50,11 @@ process GTDBTK_BATCH {
     errorStrategy 'ignore'
     label 'process_medium'
     conda "${projectDir}/envs/bacflow-gtdbtk"
+    // saída completa do lote (alinhamentos, classify/, logs) -- o resumo por
+    // amostra é publicado pelo SPLIT_GTDBTK em results/<amostra>/. Nome do
+    // lote = primeira amostra + tamanho (lotes são determinísticos, ver
+    // deterministic_batches() em bacflow.nf).
+    publishDir { "${params.outdir}/batches/gtdbtk/lote_${samples[0]}_${samples.size()}amostras" }, mode: 'copy'
 
     input:
     tuple val(samples), path(assemblies)
@@ -85,36 +90,48 @@ process GTDBTK_BATCH {
 // que MATCH_ORGANISM (modules/local/amrfinder.nf) já espera -- assim o resto
 // do pipeline não precisa saber se o GTDB-Tk rodou em modo batch ou não. Ver
 // bin/split_gtdbtk_batch.py.
-// NOTA: sem publishDir de propósito -- o resultado por amostra (split_output/
-// <sample>_gtdbtk/<sample>.bac120.summary.tsv) já flui pra MATCH_ORGANISM/
-// SAMPLE_SUMMARY/dashboard normalmente (RUN_GTDBTK em bacflow.nf faz o
-// flatMap de volta pra tuple(sample, path) avulsa). O que falta -- limitação
-// conhecida, não corrigida nesta rodada -- é publicar esses TSVs em
-// results/<sample>/taxonomy/gtdbtk/ como o caminho não-batch (GTDBTK) já faz;
-// publishDir não fan-out automaticamente um output de lote em vários destinos
-// por amostra, e múltiplos lotes publicando sob o mesmo nome colidiriam.
+// Publicação em results/ (30/11/2026): publishDir não faz fan-out de um
+// output de lote em uma pasta por amostra, então o script monta uma árvore
+// publish/<amostra>/taxonomy/gtdbtk/gtdbtk_output/<amostra>.bac120.summary.tsv
+// -- mesmo caminho do GTDBTK por amostra -- e o publishDir copia só esses
+// ARQUIVOS (nunca diretórios: publicar um diretório por cima de
+// results/<amostra>/ substituiria o que os outros processos já gravaram lá),
+// tirando o prefixo publish/. O split_output/ continua sendo o que flui pra
+// MATCH_ORGANISM/SAMPLE_SUMMARY/dashboard (RUN_GTDBTK em bacflow.nf).
+// A saída completa do lote (alinhamentos, classify/, logs) é publicada pelo
+// GTDBTK_BATCH em results/batches/gtdbtk/.
 process SPLIT_GTDBTK {
     tag { "lote de ${samples.size()} amostras" }
     errorStrategy 'ignore'
     label 'process_low'
     conda "${projectDir}/envs/bacflow-tools"
+    publishDir "${params.outdir}", mode: 'copy',
+        saveAs: { fn -> fn.startsWith('publish/') ? fn.substring('publish/'.length()) : null }
 
     input:
     tuple val(samples), path(gtdbtk_batch_output)
 
     output:
     tuple val(samples), path("split_output"), emit: split
+    path("publish/**"), emit: published
 
     script:
     def sample_args = samples.join(' ')
     """
     split_gtdbtk_batch.py --batch-dir ${gtdbtk_batch_output} --samples ${sample_args} --out split_output
+    for s in ${sample_args}; do
+        mkdir -p "publish/\${s}/taxonomy/gtdbtk/gtdbtk_output"
+        cp "split_output/\${s}_gtdbtk/\${s}.bac120.summary.tsv" "publish/\${s}/taxonomy/gtdbtk/gtdbtk_output/"
+    done
     """
 
     stub:
     def stub_sample_args = samples.join(' ')
     """
     mkdir -p split_output
-    for s in ${stub_sample_args}; do mkdir -p "split_output/\${s}_gtdbtk"; touch "split_output/\${s}_gtdbtk/\${s}.bac120.summary.tsv"; done
+    for s in ${stub_sample_args}; do
+        mkdir -p "split_output/\${s}_gtdbtk" "publish/\${s}/taxonomy/gtdbtk/gtdbtk_output"
+        touch "split_output/\${s}_gtdbtk/\${s}.bac120.summary.tsv" "publish/\${s}/taxonomy/gtdbtk/gtdbtk_output/\${s}.bac120.summary.tsv"
+    done
     """
 }
