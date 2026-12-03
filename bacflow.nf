@@ -591,7 +591,19 @@ workflow {
         // contaminação — a contaminação é uma dimensão que nem QUAST nem BUSCO
         // cobrem, então vale a pena mesmo quando a montagem já está bem avaliada
         // pelos outros dois
-        RUN_CHECKM2_PREPOLISH(ch_draft_flye)
+        // Filtro antes do CheckM2 em lote (--checkm2_batch, default desde
+        // 30/11/2026): uma única montagem vazia (0 contigs -- genoma sem
+        // cobertura suficiente) faz o CheckM2 explodir pro LOTE INTEIRO, não
+        // só pra amostra ruim (bug do próprio CheckM2 1.1.0 ao tentar logar
+        // "skipping bin de 0 bytes": NameError: name 'f' is not defined --
+        // ver incidente do Áurea Inova 2, 03/12/2026, lote-canário).
+        // QUAST/BUSCO continuam recebendo ch_draft_flye sem filtro, de
+        // propósito: já falham sozinhos (por amostra, errorStrategy
+        // 'ignore') sem envenenar o lote, e é esse FAILED que alimenta a
+        // seção "Assemblies not completed" do dashboard -- filtrar aqui
+        // também apagaria esse sinal.
+        def ch_draft_flye_nonempty = ch_draft_flye.filter { s, fasta -> fasta.size() > 0 }
+        RUN_CHECKM2_PREPOLISH(ch_draft_flye_nonempty)
         def ch_checkm2_prepolish_flye = RUN_CHECKM2_PREPOLISH.out.report
         ch_multiqc_files = ch_multiqc_files.mix(QUAST_PREPOLISH.out.report, ch_checkm2_prepolish_flye)
 
@@ -644,7 +656,8 @@ workflow {
             BUSCO_POSTPOLISH(ch_draft_flye_final)
         }
 
-        RUN_CHECKM2_POSTPOLISH(ch_draft_flye_final)
+        def ch_draft_flye_final_nonempty = ch_draft_flye_final.filter { s, fasta -> fasta.size() > 0 }
+        RUN_CHECKM2_POSTPOLISH(ch_draft_flye_final_nonempty)
         def ch_checkm2_postpolish_flye = RUN_CHECKM2_POSTPOLISH.out.report
         ch_multiqc_files = ch_multiqc_files.mix(QUAST_POSTPOLISH.out.report, ch_checkm2_postpolish_flye)
 
@@ -653,8 +666,11 @@ workflow {
         // sequência, só o ponto de início/fita, então QUAST/CheckM2 acima
         // são indiferentes à ordem. join() com FLYE.out.info (mesmo universo
         // de amostras de ch_draft_flye_final -- ambos vêm da mesma chamada
-        // FLYE) pra saber quais contigs são de fato circulares.
-        DNAAPLER_FLYE(ch_draft_flye_final.join(FLYE.out.info))
+        // FLYE) pra saber quais contigs são de fato circulares. Usa a versão
+        // já filtrada (sem montagem vazia) pelo mesmo motivo do CheckM2
+        // acima -- GTDB-Tk roda em lote mais abaixo (ch_draft_annot) e tem o
+        // MESMO bug de envenenar o lote inteiro com 1 montagem vazia.
+        DNAAPLER_FLYE(ch_draft_flye_final_nonempty.join(FLYE.out.info))
         def ch_draft_flye_reoriented = DNAAPLER_FLYE.out.assembly
 
         // ── Unicycler path (short-read-only samples) ────────────────────────────
@@ -672,15 +688,32 @@ workflow {
             BUSCO(ch_draft_uni)
         }
 
+        // Filtro antes do CheckM2/GTDB-Tk em lote: uma montagem vazia (0
+        // contigs -- cobertura insuficiente, ex. 115005_S73 no Áurea Inova
+        // 2, ~0.3x) faz o CheckM2 (bug próprio do CheckM2 1.1.0, NameError
+        // ao logar "skipping bin de 0 bytes") e o GTDB-Tk (Prodigal falha no
+        // genoma vazio + falha secundária de limpeza de tmpdir em NFS)
+        // explodirem pro LOTE INTEIRO (--checkm2_batch/--gtdbtk_batch,
+        // default desde 30/11/2026), não só pra amostra ruim -- descoberto
+        // no lote-canário do Áurea Inova 2, 03/12/2026. QUAST/BUSCO acima
+        // continuam recebendo ch_draft_uni sem filtro, de propósito: já
+        // falham sozinhos (por amostra, errorStrategy 'ignore', sem
+        // envenenar o lote) e é esse FAILED (de QUAST) que alimenta a seção
+        // "Assemblies not completed" do dashboard -- filtrar aqui também
+        // apagaria esse sinal e a amostra desapareceria sem nenhum aviso.
+        def ch_draft_uni_nonempty = ch_draft_uni.filter { s, fasta -> fasta.size() > 0 }
+
         // CheckM2 roda sempre, chamada única (sem antes/depois), como o QUAST único
-        RUN_CHECKM2(ch_draft_uni)
+        RUN_CHECKM2(ch_draft_uni_nonempty)
         def ch_checkm2_uni = RUN_CHECKM2.out.report
         ch_multiqc_files = ch_multiqc_files.mix(QUAST.out.report, ch_checkm2_uni)
 
         // Mesma reorientação de contigs circulares da rota Flye acima, mas
         // lendo a circularidade direto do header do próprio FASTA do
-        // Unicycler ('circular=true') -- ver modules/local/dnaapler.nf.
-        DNAAPLER_UNICYCLER(ch_draft_uni)
+        // Unicycler ('circular=true') -- ver modules/local/dnaapler.nf. Usa
+        // a versão filtrada: alimenta ch_draft_annot mais abaixo, de onde
+        // vem o lote do GTDB-Tk -- mesmo motivo do filtro do CheckM2 acima.
+        DNAAPLER_UNICYCLER(ch_draft_uni_nonempty)
         def ch_draft_uni_reoriented = DNAAPLER_UNICYCLER.out.assembly
 
         // ── annotation (final assembly, both paths) ──────────────────────────
