@@ -383,6 +383,7 @@ def parse_samplesheet(csv_file) {
 workflow {
 
     log.info bacflow_banner()
+    log.info "                               v${workflow.manifest.version}"
 
     if (as_bool('help')) { help_message(); exit 0 }
 
