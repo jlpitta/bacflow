@@ -70,6 +70,24 @@ The assembler is chosen **automatically per sample**, no flag needed: samples wi
 `long_reads` are assembled with Flye; samples with short reads only are assembled with Unicycler.
 A single `--samplesheet` can freely mix hybrid, long-only and short-only samples.
 
+```mermaid
+flowchart TD
+    Q{"Does the sample<br/>have long_reads?"}
+    Q -->|YES| C1["chopper¹"] --> FL["Flye"] --> RA["Racon (opt.)"] --> ME["Medaka"]
+    ME --> QPRE["QUAST³ / BUSCO⁴ / CheckM2⁵<br/>(pre-polish)"]
+    ME --> SR1["Short reads (if any)<br/>→ FASTP²"]
+    SR1 --> POL["Polypolish or<br/>NextPolish (opt.)"]
+    POL --> QPOST["QUAST³ / BUSCO⁴ / CheckM2⁵<br/>(post-polish)"]
+    Q -->|NO| SR2["FASTP² → Unicycler"]
+    SR2 --> QUNI["QUAST³ / BUSCO⁴ / CheckM2⁵"]
+    QPOST --> DNA["dnaapler¹²<br/>(reorient circular contigs)"]
+    QUNI --> DNA
+    DNA --> ANNOT["Bakta⁷ / GTDB-Tk⁸ /<br/>AMRFinder¹⁰ / VFDB¹¹"]
+    ANNOT --> END["MultiQC⁶ / Dashboard⁹<br/>(end of run, all samples)"]
+```
+
+<sup>Rendered by GitHub natively — see the numbered footnotes below for what each tool does and why it runs where it does. The text version below the diagram is kept as an always-available fallback (e.g. offline `cat README.md`) and goes into more detail per step.</sup>
+
 ```
 Does the sample have long_reads?
 │
@@ -92,6 +110,9 @@ Does the sample have long_reads?
      └─► QUAST³/BUSCO⁴/CheckM2⁵
 
 Both branches converge on the final assembly (per sample):
+  ▼
+  dnaapler¹² (reorient circular contigs)
+  │
   ▼
   Bakta⁷ / GTDB-Tk⁸ / AMRFinder¹⁰ / VFDB¹¹
   │
@@ -150,6 +171,14 @@ Both branches converge on the final assembly (per sample):
    coverage there. VFDB has much broader taxonomic coverage for virulence
    factors specifically. The dashboard's Virulence genes section merges both
    sources, tagged by which one found each gene.
+¹² dnaapler runs once per sample, after post-polish QC and before annotation —
+   reorientation only changes a circular contig's start point/strand, not its
+   sequence content, so QUAST/BUSCO/CheckM2 above are indifferent to it; it
+   has to run **before** Bakta/GTDB-Tk specifically, since reorienting a
+   contig after it's already annotated would invalidate every gene's
+   coordinates. `DNAAPLER_FLYE` reads circularity from Flye's own assembly
+   info; `DNAAPLER_UNICYCLER` reads it from Unicycler's FASTA header
+   (`circular=true`).
 ```
 
 See [Read QC](#read-qc-raw-vs-trimmed) for details on where each report is generated.
@@ -176,6 +205,7 @@ See [Read QC](#read-qc-raw-vs-trimmed) for details on where each report is gener
 | Evaluation (post-polish) | QUAST | Final assembly metrics — post-polish on the Flye path (`qc/quast_postpolish/`), single call on the Unicycler path (`qc/quast/`) |
 | Evaluation (post-polish, no reference) | BUSCO | Final gene completeness — post-polish on the Flye path (`qc/busco_postpolish/`), single call on the Unicycler path (`qc/busco/`) — only without `--reference` |
 | Evaluation (post-polish, always) | CheckM2 | Final completeness + contamination — post-polish on the Flye path (`qc/checkm2_postpolish/`), single call on the Unicycler path (`qc/checkm2/`) |
+| Contig reorientation (final assembly) | dnaapler | Reorients circular contigs to a consistent start point — runs once per sample, both paths, right after post-polish QC and before annotation (reorientation would invalidate gene coordinates if done after Bakta/GTDB-Tk) |
 | Annotation (final assembly) | Bakta | Genome annotation (CDSs, tRNAs, rRNAs, ncRNAs, etc.) — runs once per sample, both paths (`annotation/bakta/`) |
 | Taxonomy (final assembly) | GTDB-Tk | Taxonomic classification (species, ANI, closest reference genome) — runs once per sample, both paths (`taxonomy/gtdbtk/`) |
 | AMR (pre-polish) | AMRFinderPlus | Nucleotide-only baseline — Flye path only (`amr/amrfinder_prepolish/`) |
@@ -463,6 +493,7 @@ Combines into a single HTML report: **FastQC** (raw/trimmed), **NanoStat** (raw/
 - Samples are disambiguated by their subfolder name under `results/{sample}/` (via `multiqc --dirs --dirs-depth -2` over an internal fixed-depth symlink) — necessary because tools like FastQC name their output after the input filename, not the sample, and two samples can use files with identical names (e.g. a generic `R1.fastq.gz`).
 - Pin in `envs/tools.yaml` updated from `multiqc=1.21` to `multiqc=1.35` — 1.21 had no native CheckM2 module (confirmed by testing `config.avail_modules`); 1.35 does.
 - `MULTIQC` waits on Bakta/GTDB-Tk/AMRFinderPlus/abricate finishing too (not just FastQC/NanoStat/QUAST/CheckM2), even though it doesn't parse their files itself — before v1.2.0 it could start as soon as the files it *does* aggregate were ready, occasionally racing ahead of annotation/taxonomy/AMR and producing inconsistent file counts run to run.
+- Since v1.5.0, `MULTIQC` also runs with `--export`, which renders every plot as a flat PNG/SVG/PDF under `results/multiqc/multiqc_plots/` in addition to the usual interactive `multiqc_report.html`. The FastQC/fastp PNGs from this export are what the dashboard's **Read QC** section embeds (see [Comparison dashboard](#comparison-dashboard)) — exporting flat images instead of embedding the interactive report directly sidesteps a real issue found in practice: some of MultiQC's interactive (Highcharts-based) plots did not survive being embedded in another page's iframe, even after fixing an initial blank-iframe bug caused by the browser's max URL length on a large base64 payload.
 
 ---
 
@@ -473,6 +504,10 @@ Runs **once at the end of the run** (same scope as `MULTIQC`), generating `resul
 - **Input badge**: each card shows whether the sample ran as `Long + Short` (hybrid, Flye path), `Long only` (long-read-only, Flye path with no short reads) or `Short only` (Unicycler path).
 - **Surveillance section** (top of each card, above the polish-comparison metrics): taxonomy (GTDB-Tk species + ANI + closest reference) → annotation (Bakta CDS/tRNA/rRNA counts) → **Resistance genes** (AMRFinderPlus AMR+Stress genes as chips, which `--organism` database was used or "generic" if GTDB-Tk had no match, and which genes were rescued by polishing) → **Virulence genes** (AMRFinderPlus VIRULENCE genes + VFDB/abricate genes, merged and tagged by source — a distinct chip color marks VFDB-sourced genes).
 - **Per-metric verdict**: each row/chart carries its own improvement verdict (not the sample's overall verdict) — with a "noise floor" so irrelevant oscillations aren't flagged as improvement or regression.
+
+Below the per-sample cards, the page has the following run-wide sections, in order:
+
+- **Read QC (FastQC & fastp) section** (since v1.5.0, first section on the page): the FastQC/fastp chart images exported by `MULTIQC`'s `--export` run (see [Aggregation (MultiQC)](#aggregation-multiqc)) embedded directly as `<img>` tags, base64-encoded — genuinely copied into `dashboard.html` itself, not a link to the separate `multiqc_report.html`. Click any chart to open it enlarged in a lightbox (click outside it, the × button, or Esc to close). Only the FastQC/fastp plots are shown here (the "fastqc-style" read-QC charts) — QUAST/CheckM2/GTDB-Tk/Bakta plots from the same `--export` run are tables, not charts, and are already covered by this dashboard's own native sections below.
 - **SVG slope charts**: 4 dynamically generated charts — QUAST (mismatches), BUSCO (%Complete), CheckM2 (Completeness), CheckM2 (Contamination). Each chart has a ⤢ button that opens it in a modal at a larger size alongside its underlying per-sample data table, with buttons to download that chart as a standalone PNG or SVG (self-contained, styling baked in — safe to paste into a report).
 - **Taxonomic classification (GTDB-Tk) section**, below the trend charts: cohort-wide species distribution (count + share of samples + average ANI per species) and a per-sample table (species, ANI, closest reference genome, classification method).
 - **Resistance genes (AMRFinderPlus) section**, below that: cohort-wide gene frequency table (symbol, name, class/subclass, how many samples carry it, average identity/coverage) and a per-sample table (organism-matched vs. generic database, AMR/stress counts, gene chips — highlighting genes rescued by polishing, same chip style as the per-card list). Requires `--plus` on the AMRFinderPlus call (see [Tools used](#tools-used)) — without it, every gene comes back typed `AMR` and the stress column is always zero.
@@ -482,7 +517,7 @@ Runs **once at the end of the run** (same scope as `MULTIQC`), generating `resul
 - **Per-sample alerts** (since v1.4.0): a sample that *does* produce a usable result can still be a false negative for "Assemblies not completed" above — e.g. a low-coverage sample that assembles into a single tiny contig instead of failing outright. Two checks run regardless of `--reference`/BUSCO availability: a **small assembly** warning when the smallest QUAST pre/post `total_length` is below 1 Mb (`SMALL_ASSEMBLY_FLOOR` in `bin/generate_dashboard.py` — tunable, no CLI flag yet), and a **CheckM2 unavailable** warning when that sample's `CHECKM2`/`CHECKM2_PREPOLISH`/`CHECKM2_POSTPOLISH` task failed and was skipped via `errorStrategy 'ignore'`. Both render as the same `card-note` style already used for the contamination alert.
 - Implemented in `bin/summarize_sample.py` (per-sample parser, generates `{sample}.summary.json`), `bin/generate_dashboard.py` (aggregates the JSONs, parses the trace file, builds the HTML) and `assets/dashboard_template.html` (the real template, no mock data).
 - Samples are processed by `SAMPLE_SUMMARY` (per sample, `modules/local/dashboard.nf`) and aggregated by `DASHBOARD` (once per run, same pattern as `MULTIQC`).
-- Validated on 3 real scenarios (2026-07-22): `--reference`/Flye, no `--reference`/BUSCO, and multi-sample via `--samplesheet` mixing Flye+Unicycler in the same run (validates channel `.mix()` under DSL2's single-invocation-per-process constraint). Surveillance section validated 2026-07-28 with real taxonomy/annotation/AMR data end-to-end. GTDB-Tk/AMRFinderPlus aggregate sections validated 2026-08-06 against a real 22-sample production batch.
+- Validated on 3 real scenarios (2026-07-22): `--reference`/Flye, no `--reference`/BUSCO, and multi-sample via `--samplesheet` mixing Flye+Unicycler in the same run (validates channel `.mix()` under DSL2's single-invocation-per-process constraint). Surveillance section validated 2026-07-28 with real taxonomy/annotation/AMR data end-to-end. GTDB-Tk/AMRFinderPlus aggregate sections validated 2026-08-06 against a real 22-sample production batch. Read QC section validated 2026-12-04 against a real 93-sample production batch, including a visual check in an actual browser (not just inspecting the generated file) after an initial version silently dropped some charts.
 
 ---
 
@@ -802,7 +837,7 @@ bacflow/
 ```
 results/
 ├── dashboard.html                        per-sample card, QUAST/BUSCO/CheckM2 pre/post-polish + input badge (whole run, all samples)
-├── multiqc/                              multiqc_report.html, multiqc_data/ (whole run, all samples)
+├── multiqc/                              multiqc_report.html, multiqc_data/, multiqc_plots/ (png/svg/pdf, since v1.5.0 — whole run, all samples)
 ├── pipeline_info/
 │   └── execution_trace.txt               Nextflow trace (1 line per task) — used by the dashboard to list samples that didn't complete
 └── {sample}/
@@ -860,6 +895,7 @@ Structure validated with a real end-to-end run on 2026-07-18–20: synthetic dat
 | `--t` sets the executor's total budget, not a per-task size | Before v1.2.0 a single `process_high` task could request the entire `--t`, serializing large batches (see CPU control) — per-task cpus are now fixed (`--cpus_low`/`medium`/`high`) |
 | Short-only samples (Unicycler) **never** go through Polypolish/NextPolish | Unicycler already incorporates the short reads into the assembly — extra polishing would be redundant |
 | Use `-resume` whenever possible | Resumes from where it stopped without reprocessing completed steps |
+| A sample with an empty (0-byte) assembly is filtered out **before** `CHECKM2_BATCH`/`GTDBTK_BATCH` (since v1.5.0) | Otherwise a single very-low-coverage sample crashes the **entire batch** — CheckM2 1.1.0 hits a `NameError` trying to log "skipping bin of 0 bytes", and GTDB-Tk's Prodigal step fails on an empty genome plus a secondary tmpdir-cleanup failure on NFS. QUAST/BUSCO still receive the sample unfiltered on purpose — they fail individually instead (`errorStrategy 'ignore'`), which is what feeds the dashboard's "Assemblies not completed" section; filtering there too would make the sample silently disappear with no warning at all |
 
 ---
 
