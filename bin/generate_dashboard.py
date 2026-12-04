@@ -572,11 +572,56 @@ def build_multiqc_section(multiqc_plots_dir):
   <section class="trend-section">
     <div class="trend-head">
       <h2>Read QC (FastQC &amp; fastp)</h2>
-      <p>Charts exported straight from the pipeline's MultiQC run and embedded here as real images (not a link to the separate multiqc_report.html, which still has the full interactive version plus QUAST/CheckM2/GTDB-Tk/Bakta).</p>
+      <p>Charts exported straight from the pipeline's MultiQC run and embedded here as real images (not a link to the separate multiqc_report.html, which still has the full interactive version plus QUAST/CheckM2/GTDB-Tk/Bakta). Click a chart to enlarge it.</p>
     </div>
     <div class="mqc-grid">{"".join(cards)}
     </div>
   </section>
+
+  <div class="modal-overlay" id="mqcLightbox" hidden>
+    <div class="modal-panel mqc-lightbox-panel">
+      <div class="modal-panel-head">
+        <h3 id="mqcLightboxTitle"></h3>
+        <div class="modal-actions">
+          <button class="modal-close" type="button" aria-label="Close">&times;</button>
+        </div>
+      </div>
+      <img id="mqcLightboxImg" class="mqc-lightbox-img" src="" alt="" />
+    </div>
+  </div>
+  <script>
+    (function () {{
+      var overlay = document.getElementById('mqcLightbox');
+      var lbImg = document.getElementById('mqcLightboxImg');
+      var lbTitle = document.getElementById('mqcLightboxTitle');
+
+      function openLightbox(src, title) {{
+        lbImg.src = src;
+        lbImg.alt = title;
+        lbTitle.textContent = title;
+        overlay.hidden = false;
+        document.body.classList.add('modal-open');
+      }}
+      function closeLightbox() {{
+        overlay.hidden = true;
+        lbImg.src = '';
+        document.body.classList.remove('modal-open');
+      }}
+
+      var thumbs = document.querySelectorAll('.mqc-card img');
+      for (var i = 0; i < thumbs.length; i++) {{
+        thumbs[i].addEventListener('click', function (e) {{
+          openLightbox(e.currentTarget.src, e.currentTarget.alt);
+        }});
+      }}
+      overlay.addEventListener('click', function (e) {{
+        if (e.target === overlay || e.target.closest('.modal-close')) closeLightbox();
+      }});
+      document.addEventListener('keydown', function (e) {{
+        if (e.key === 'Escape' && !overlay.hidden) closeLightbox();
+      }});
+    }})();
+  </script>
 '''
 
 
