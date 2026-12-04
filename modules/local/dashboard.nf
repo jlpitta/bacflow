@@ -77,6 +77,7 @@ process DASHBOARD {
     val run_commit
     val nextflow_version
     val outdir_abs
+    path multiqc_report, stageAs: 'multiqc_report.html'
 
     output:
     path "dashboard.html"
@@ -87,13 +88,20 @@ process DASHBOARD {
     // straight from outdir_abs. Missing on a run without the trace block
     // enabled (e.g. an older config); generate_dashboard.py handles that
     // (--trace is optional, section just doesn't render).
+    //
+    // multiqc_report comes from MULTIQC.out.report (bacflow.nf), which makes
+    // DASHBOARD wait for MULTIQC to finish -- intentional, since the report
+    // is embedded (base64, no external reference) rather than linked to, per
+    // the João's request ("não que apontassem pro arquivo gerado pelo
+    // multiqc"): dashboard.html must show the real MultiQC charts on its own.
     """
     generate_dashboard.py \
         --summary-dir . \
         --out dashboard.html \
         --run-commit "${run_commit}" \
         --nextflow-version "${nextflow_version}" \
-        --trace "${outdir_abs}/pipeline_info/execution_trace.txt"
+        --trace "${outdir_abs}/pipeline_info/execution_trace.txt" \
+        --multiqc-report multiqc_report.html
     """
 
     stub:

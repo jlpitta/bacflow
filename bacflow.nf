@@ -971,5 +971,9 @@ workflow {
         .mix(ch_bakta_out, ch_gtdbtk_out, ch_amrfinder_pre_out, ch_amrfinder_post_out, ch_abricate_out)
 
     MULTIQC(ch_multiqc_files.collect(), outdir_abs)
-    DASHBOARD(ch_summary_json.collect(), workflow.commitId ?: 'n/d', workflow.nextflow.version.toString(), outdir_abs)
+    // DASHBOARD now takes MULTIQC.out.report so the dashboard can embed the
+    // real MultiQC charts inline (base64, self-contained) instead of just
+    // linking to multiqc_report.html -- this also makes DASHBOARD wait for
+    // MULTIQC to finish, which is intended here.
+    DASHBOARD(ch_summary_json.collect(), workflow.commitId ?: 'n/d', workflow.nextflow.version.toString(), outdir_abs, MULTIQC.out.report)
 }

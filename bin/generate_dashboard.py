@@ -3,6 +3,7 @@
 # At Fiocruz-PE
 """Aggregate per-sample summary JSONs into the final bacflow dashboard.html."""
 import argparse
+import base64
 import csv
 import datetime
 import glob
@@ -467,6 +468,29 @@ def build_incomplete_section(trace_failures, completed_sample_names):
       <div class="table-scroll"><table><thead><tr>
         <th>Sample</th><th class="label-cell">Failed process</th><th>Exit code</th><th class="label-cell">Workdir</th>
       </tr></thead><tbody>{"".join(rows)}</tbody></table></div>
+    </div>
+  </section>
+'''
+
+
+def build_multiqc_section(multiqc_report_path):
+    """Embed the real MultiQC report (FastQC/fastp read-QC plots, assembly
+    and annotation stats) inline as a base64 data-URI iframe. Deliberately
+    not a link/src to the external multiqc_report.html: dashboard.html must
+    stay a single self-contained file that still shows the real charts even
+    if the multiqc/ folder isn't copied alongside it."""
+    if not multiqc_report_path or not os.path.isfile(multiqc_report_path):
+        return ""
+    with open(multiqc_report_path, "rb") as f:
+        encoded = base64.b64encode(f.read()).decode("ascii")
+    return f'''
+  <section class="trend-section">
+    <div class="trend-head">
+      <h2>Read &amp; assembly QC (MultiQC)</h2>
+      <p>Full MultiQC report embedded below (FastQC, fastp, QUAST, CheckM2, GTDB-Tk, Bakta) &mdash; scroll inside the frame to browse it.</p>
+    </div>
+    <div class="detail-block">
+      <iframe class="multiqc-frame" src="data:text/html;base64,{encoded}" loading="lazy" title="MultiQC report"></iframe>
     </div>
   </section>
 '''
@@ -1013,6 +1037,7 @@ def main():
     ap.add_argument("--run-commit", default="")
     ap.add_argument("--nextflow-version", default="")
     ap.add_argument("--trace", help="Nextflow execution_trace.txt, for the 'Assemblies not completed' section")
+    ap.add_argument("--multiqc-report", help="MultiQC multiqc_report.html, embedded inline (base64) in the dashboard")
     args = ap.parse_args()
 
     files = sorted(glob.glob(os.path.join(args.summary_dir, "*.summary.json")))
@@ -1025,6 +1050,7 @@ def main():
 
     trace_failures = parse_trace_failures(args.trace)
     incomplete_section_html = build_incomplete_section(trace_failures, {s["sample"] for s in samples})
+    multiqc_section_html = build_multiqc_section(args.multiqc_report)
 
     n_total = len(samples)
     n_good = sum(1 for s in samples if s["verdict"] == "good")
@@ -1064,6 +1090,7 @@ def main():
                 .replace("{{RESISTANCE_SECTION}}", resistance_section_html)
                 .replace("{{VIRULENCE_SECTION}}", virulence_section_html)
                 .replace("{{INCOMPLETE_SECTION}}", incomplete_section_html)
+                .replace("{{MULTIQC_SECTION}}", multiqc_section_html)
                 .replace("{{CARDS_HTML}}", cards_html)
                 .replace("{{TABLE_ROWS}}", table_html))
 
