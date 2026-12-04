@@ -12,8 +12,14 @@ process MULTIQC {
     output:
     path "multiqc_report.html", emit: report
     path "multiqc_data", emit: data
+    path "multiqc_plots", emit: plots
 
     script:
+    // --export: besides the single-file interactive report, also render every
+    // plot as a flat PNG/SVG/PDF under multiqc_plots/ -- DASHBOARD (dashboard.nf)
+    // embeds the PNGs directly as <img> tags, not the report, per João's
+    // "copiado mesmo" request and because some charts in the embedded report
+    // didn't render for him even after fixing the iframe (blob-URL fix).
     """
     ln -s ${outdir_abs} outdir_link
 
@@ -21,6 +27,7 @@ process MULTIQC {
         --dirs --dirs-depth -2 \
         --ignore '*busco*' \
         --ignore '*nanocomp*' \
+        --export \
         --outdir . \
         --force
     """
@@ -29,5 +36,6 @@ process MULTIQC {
     """
     touch multiqc_report.html
     mkdir -p multiqc_data
+    mkdir -p multiqc_plots/png
     """
 }

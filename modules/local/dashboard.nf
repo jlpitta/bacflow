@@ -77,7 +77,7 @@ process DASHBOARD {
     val run_commit
     val nextflow_version
     val outdir_abs
-    path multiqc_report, stageAs: 'multiqc_report.html'
+    path multiqc_plots, stageAs: 'multiqc_plots'
 
     output:
     path "dashboard.html"
@@ -89,11 +89,15 @@ process DASHBOARD {
     // enabled (e.g. an older config); generate_dashboard.py handles that
     // (--trace is optional, section just doesn't render).
     //
-    // multiqc_report comes from MULTIQC.out.report (bacflow.nf), which makes
-    // DASHBOARD wait for MULTIQC to finish -- intentional, since the report
-    // is embedded (base64, no external reference) rather than linked to, per
-    // the João's request ("não que apontassem pro arquivo gerado pelo
-    // multiqc"): dashboard.html must show the real MultiQC charts on its own.
+    // multiqc_plots comes from MULTIQC.out.plots (bacflow.nf: multiqc --export),
+    // which makes DASHBOARD wait for MULTIQC to finish -- intentional. It's a
+    // directory of flat PNGs, one per MultiQC plot, embedded directly as <img>
+    // tags (base64) rather than linking to multiqc_report.html, per João's
+    // "copiado mesmo" request. Replaces an earlier attempt that embedded the
+    // whole interactive multiqc_report.html in an iframe: some charts didn't
+    // render for João ("o gráfico ficou todo branco", then some still missing
+    // after the blob-URL fix) -- exporting each plot as its own static image
+    // sidesteps whatever in MultiQC's own JS/lazy-loading was dropping them.
     """
     generate_dashboard.py \
         --summary-dir . \
@@ -101,7 +105,7 @@ process DASHBOARD {
         --run-commit "${run_commit}" \
         --nextflow-version "${nextflow_version}" \
         --trace "${outdir_abs}/pipeline_info/execution_trace.txt" \
-        --multiqc-report multiqc_report.html
+        --multiqc-plots-dir multiqc_plots
     """
 
     stub:

@@ -660,13 +660,32 @@
     margin: 0;
   }
 
-  /* ---- MultiQC report, embedded inline (base64 data URI, no external file) ---- */
-  .multiqc-frame {
-    width: 100%;
-    height: 85vh;
+  /* ---- MultiQC read-QC charts, embedded as real PNGs (base64 <img>, no external file) ---- */
+  .mqc-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+    gap: 1rem;
+  }
+  .mqc-card {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
     border: 1px solid var(--border);
     border-radius: 10px;
     background: #fff;
+    padding: 0.75rem;
+  }
+  .mqc-card figcaption {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--muted, #666);
+  }
+  .mqc-card img {
+    width: 100%;
+    height: auto;
+    border-radius: 6px;
+    display: block;
   }
 
   /* ---- table view ---- */
@@ -743,6 +762,8 @@
     {{OVERVIEW_TILES}}
   </section>
 
+  {{MULTIQC_SECTION}}
+
   {{TREND_SECTION}}
 
   {{TAXONOMY_SECTION}}
@@ -752,8 +773,6 @@
   {{VIRULENCE_SECTION}}
 
   {{INCOMPLETE_SECTION}}
-
-  {{MULTIQC_SECTION}}
 
   <div class="view-toolbar">
     <button class="toggle-btn" id="viewToggle" type="button" aria-pressed="false">

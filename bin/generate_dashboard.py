@@ -473,41 +473,108 @@ def build_incomplete_section(trace_failures, completed_sample_names):
 '''
 
 
-def build_multiqc_section(multiqc_report_path):
-    """Embed the real MultiQC report (FastQC/fastp read-QC plots, assembly
-    and annotation stats) inline, self-contained in dashboard.html -- not a
-    link/src to the external multiqc_report.html.
+# filename-stem prefix -> (tool label, human title). Matched longest-prefix
+# first in _multiqc_plot_title() below, since e.g. "fastp_filtered_reads_plot"
+# must win over a shorter accidental match.
+_MULTIQC_PLOT_TITLES = {
+    "fastqc_sequence_counts_plot":            ("FastQC", "Sequence Counts"),
+    "fastqc_per_base_sequence_quality_plot":  ("FastQC", "Per-base Sequence Quality"),
+    "fastqc_per_sequence_quality_scores_plot": ("FastQC", "Per-sequence Quality Scores"),
+    "fastqc_per_base_n_content_plot":         ("FastQC", "Per-base N Content"),
+    "fastqc_per_sequence_gc_content_plot":    ("FastQC", "Per-sequence GC Content"),
+    "fastqc_sequence_length_distribution_plot": ("FastQC", "Sequence Length Distribution"),
+    "fastqc_sequence_duplication_levels_plot": ("FastQC", "Sequence Duplication Levels"),
+    "fastqc_overrepresented_sequences_plot":  ("FastQC", "Overrepresented Sequences"),
+    "fastqc_adapter_content_plot":            ("FastQC", "Adapter Content"),
+    "fastp_filtered_reads_plot":               ("fastp", "Filtered Reads"),
+    "fastp-insert-size-plot":                  ("fastp", "Insert Size"),
+    "fastp-seq-quality-plot":                  ("fastp", "Per-base Quality"),
+    "fastp-seq-content-gc-plot":               ("fastp", "GC Content"),
+    "fastp-seq-content-n-plot":                ("fastp", "N Content"),
+}
 
-    The base64 payload is NOT put in the iframe's src= (a data: URL there
-    hit Chromium's ~2MB max URL length on a 93-sample report and rendered a
-    blank white frame). Instead it's stashed as inert text in a
-    <script type="text/plain"> tag and decoded into a Blob at load time, and
-    the iframe's src is set to that blob: URL -- no URL-length limit, and
-    the base64 alphabet (A-Z a-z 0-9 + / =) never contains "<", so it can't
-    accidentally close the surrounding <script> tag early."""
-    if not multiqc_report_path or not os.path.isfile(multiqc_report_path):
+
+def _multiqc_plot_title(stem):
+    """'fastp-seq-content-gc-plot_Read_1_After_filtering' -> 'GC Content
+    (Read 1, after filtering) — fastp'. Falls back to a title-cased
+    version of the filename for any plot not in the table above, so a future
+    MultiQC module still shows up (with a slightly rougher title) instead of
+    silently disappearing."""
+    for key, (tool, label) in sorted(_MULTIQC_PLOT_TITLES.items(), key=lambda kv: -len(kv[0])):
+        if stem == key or stem.startswith(key):
+            rest = stem[len(key):]
+            tags = []
+            if "Read_1" in rest:
+                tags.append("Read 1")
+            if "Read_2" in rest:
+                tags.append("Read 2")
+            if "Before" in rest:
+                tags.append("before filtering")
+            if "After" in rest:
+                tags.append("after filtering")
+            if rest.endswith("-cnt") or "_Counts" in rest:
+                tags.append("counts")
+            if rest.endswith("-pct") or "_Percentages" in rest:
+                tags.append("percentages")
+            suffix = f" ({', '.join(tags)})" if tags else ""
+            return f"{label}{suffix} — {tool}"
+    return stem.replace("_", " ").replace("-", " ").title()
+
+
+def build_multiqc_section(multiqc_plots_dir):
+    """Embed the real MultiQC read-QC charts (FastQC/fastp) directly in
+    dashboard.html as <img> tags -- genuinely copied in, not a link to the
+    separate multiqc_report.html, per Joao's request.
+
+    Takes multiqc_plots/png/ (produced by `multiqc --export`, one flat PNG
+    per plot -- see multiqc.nf/dashboard.nf) rather than the single
+    multiqc_report.html. Two earlier attempts at embedding the *interactive*
+    report (data: URL directly in an iframe's src, then a Blob-URL after that
+    hit Chromium's ~2MB max URL length) still left some charts not rendering
+    for Joao ("nem todas as imagens... aparecem") -- apparently not every
+    MultiQC module's interactive JS plot survives being embedded this way.
+    Exporting each plot as its own static image sidesteps that entirely:
+    there's no JS/lazy-loading left to fail, just an <img src="data:...">.
+
+    Restricted to the FastQC/fastp modules (the actual "fastqc-style" charts
+    Joao asked for) -- QUAST/CheckM2/GTDB-Tk/Bakta plots from the same
+    --export run are skipped here since those are tables, not charts, and
+    the dashboard already has its own native sections for that data
+    (Polishing trend, Taxonomic classification, Resistance/Virulence)."""
+    if not multiqc_plots_dir or not os.path.isdir(multiqc_plots_dir):
         return ""
-    with open(multiqc_report_path, "rb") as f:
-        encoded = base64.b64encode(f.read()).decode("ascii")
+    png_dir = os.path.join(multiqc_plots_dir, "png")
+    if not os.path.isdir(png_dir):
+        return ""
+    skip_substrings = ("table", "heatmap")
+    files = sorted(
+        f for f in os.listdir(png_dir)
+        if f.endswith(".png")
+        and f.startswith(("fastqc_", "fastp"))
+        and not any(s in f.lower() for s in skip_substrings)
+    )
+    if not files:
+        return ""
+
+    cards = []
+    for fname in files:
+        stem = fname[:-len(".png")]
+        title = _multiqc_plot_title(stem)
+        with open(os.path.join(png_dir, fname), "rb") as f:
+            encoded = base64.b64encode(f.read()).decode("ascii")
+        cards.append(f'''
+      <figure class="mqc-card">
+        <figcaption>{html.escape(title)}</figcaption>
+        <img src="data:image/png;base64,{encoded}" alt="{html.escape(title)}" loading="lazy" />
+      </figure>''')
+
     return f'''
   <section class="trend-section">
     <div class="trend-head">
-      <h2>Read &amp; assembly QC (MultiQC)</h2>
-      <p>Full MultiQC report embedded below (FastQC, fastp, QUAST, CheckM2, GTDB-Tk, Bakta) &mdash; scroll inside the frame to browse it.</p>
+      <h2>Read QC (FastQC &amp; fastp)</h2>
+      <p>Charts exported straight from the pipeline's MultiQC run and embedded here as real images (not a link to the separate multiqc_report.html, which still has the full interactive version plus QUAST/CheckM2/GTDB-Tk/Bakta).</p>
     </div>
-    <div class="detail-block">
-      <script id="mqc-b64" type="text/plain">{encoded}</script>
-      <iframe id="mqc-frame" class="multiqc-frame" title="MultiQC report"></iframe>
-      <script>
-        (function() {{
-          var b64 = document.getElementById('mqc-b64').textContent;
-          var binary = atob(b64);
-          var bytes = new Uint8Array(binary.length);
-          for (var i = 0; i < binary.length; i++) {{ bytes[i] = binary.charCodeAt(i); }}
-          var blob = new Blob([bytes], {{type: 'text/html;charset=utf-8'}});
-          document.getElementById('mqc-frame').src = URL.createObjectURL(blob);
-        }})();
-      </script>
+    <div class="mqc-grid">{"".join(cards)}
     </div>
   </section>
 '''
@@ -1054,7 +1121,7 @@ def main():
     ap.add_argument("--run-commit", default="")
     ap.add_argument("--nextflow-version", default="")
     ap.add_argument("--trace", help="Nextflow execution_trace.txt, for the 'Assemblies not completed' section")
-    ap.add_argument("--multiqc-report", help="MultiQC multiqc_report.html, embedded inline (base64) in the dashboard")
+    ap.add_argument("--multiqc-plots-dir", help="MultiQC's multiqc_plots/ dir (from `multiqc --export`); PNGs embedded inline in the dashboard")
     args = ap.parse_args()
 
     files = sorted(glob.glob(os.path.join(args.summary_dir, "*.summary.json")))
@@ -1067,7 +1134,7 @@ def main():
 
     trace_failures = parse_trace_failures(args.trace)
     incomplete_section_html = build_incomplete_section(trace_failures, {s["sample"] for s in samples})
-    multiqc_section_html = build_multiqc_section(args.multiqc_report)
+    multiqc_section_html = build_multiqc_section(args.multiqc_plots_dir)
 
     n_total = len(samples)
     n_good = sum(1 for s in samples if s["verdict"] == "good")

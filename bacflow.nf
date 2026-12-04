@@ -971,9 +971,11 @@ workflow {
         .mix(ch_bakta_out, ch_gtdbtk_out, ch_amrfinder_pre_out, ch_amrfinder_post_out, ch_abricate_out)
 
     MULTIQC(ch_multiqc_files.collect(), outdir_abs)
-    // DASHBOARD now takes MULTIQC.out.report so the dashboard can embed the
-    // real MultiQC charts inline (base64, self-contained) instead of just
-    // linking to multiqc_report.html -- this also makes DASHBOARD wait for
-    // MULTIQC to finish, which is intended here.
-    DASHBOARD(ch_summary_json.collect(), workflow.commitId ?: 'n/d', workflow.nextflow.version.toString(), outdir_abs, MULTIQC.out.report)
+    // DASHBOARD takes MULTIQC.out.plots (multiqc --export: one flat PNG per
+    // plot) so it can embed the real MultiQC charts as <img> tags, genuinely
+    // copied into dashboard.html -- not a link to multiqc_report.html, and not
+    // the whole interactive report in an iframe either (some charts didn't
+    // render that way for João, even after fixing the blob-URL blank-screen
+    // bug). This also makes DASHBOARD wait for MULTIQC to finish, intended here.
+    DASHBOARD(ch_summary_json.collect(), workflow.commitId ?: 'n/d', workflow.nextflow.version.toString(), outdir_abs, MULTIQC.out.plots)
 }
