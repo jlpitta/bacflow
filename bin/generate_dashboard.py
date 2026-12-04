@@ -475,10 +475,16 @@ def build_incomplete_section(trace_failures, completed_sample_names):
 
 def build_multiqc_section(multiqc_report_path):
     """Embed the real MultiQC report (FastQC/fastp read-QC plots, assembly
-    and annotation stats) inline as a base64 data-URI iframe. Deliberately
-    not a link/src to the external multiqc_report.html: dashboard.html must
-    stay a single self-contained file that still shows the real charts even
-    if the multiqc/ folder isn't copied alongside it."""
+    and annotation stats) inline, self-contained in dashboard.html -- not a
+    link/src to the external multiqc_report.html.
+
+    The base64 payload is NOT put in the iframe's src= (a data: URL there
+    hit Chromium's ~2MB max URL length on a 93-sample report and rendered a
+    blank white frame). Instead it's stashed as inert text in a
+    <script type="text/plain"> tag and decoded into a Blob at load time, and
+    the iframe's src is set to that blob: URL -- no URL-length limit, and
+    the base64 alphabet (A-Z a-z 0-9 + / =) never contains "<", so it can't
+    accidentally close the surrounding <script> tag early."""
     if not multiqc_report_path or not os.path.isfile(multiqc_report_path):
         return ""
     with open(multiqc_report_path, "rb") as f:
@@ -490,7 +496,18 @@ def build_multiqc_section(multiqc_report_path):
       <p>Full MultiQC report embedded below (FastQC, fastp, QUAST, CheckM2, GTDB-Tk, Bakta) &mdash; scroll inside the frame to browse it.</p>
     </div>
     <div class="detail-block">
-      <iframe class="multiqc-frame" src="data:text/html;base64,{encoded}" loading="lazy" title="MultiQC report"></iframe>
+      <script id="mqc-b64" type="text/plain">{encoded}</script>
+      <iframe id="mqc-frame" class="multiqc-frame" title="MultiQC report"></iframe>
+      <script>
+        (function() {{
+          var b64 = document.getElementById('mqc-b64').textContent;
+          var binary = atob(b64);
+          var bytes = new Uint8Array(binary.length);
+          for (var i = 0; i < binary.length; i++) {{ bytes[i] = binary.charCodeAt(i); }}
+          var blob = new Blob([bytes], {{type: 'text/html;charset=utf-8'}});
+          document.getElementById('mqc-frame').src = URL.createObjectURL(blob);
+        }})();
+      </script>
     </div>
   </section>
 '''
