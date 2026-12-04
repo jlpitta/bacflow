@@ -1203,6 +1203,14 @@ def main():
     cards_html = "".join(sample_card_html(s) for s in samples)
     table_html = table_rows_html(samples)
 
+    # dashboard_template.html is read from assets/ at run time, NOT declared
+    # as a Nextflow path input -- unlike this script (bin/ scripts are part
+    # of Nextflow's own task-hash provenance), a template-only edit does NOT
+    # invalidate the DASHBOARD task under -resume (confirmed 04/12/2026: a
+    # CSS-only template change still showed "Cached process > DASHBOARD").
+    # Touch this file too (e.g. bump this comment) whenever assets/
+    # dashboard_template.html changes and the new run must actually pick it
+    # up.
     template_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "dashboard_template.html")
     with open(template_path) as f:
         template = f.read()
